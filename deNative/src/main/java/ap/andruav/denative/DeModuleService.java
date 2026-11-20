@@ -45,12 +45,21 @@ public abstract class DeModuleService extends Service {
     private static final String CHANNEL_ID = "de_unit";
     private static final int NOTIFICATION_ID = 62008;
     private static final long STOP_GRACE_MS = 5000;
+    /* DE-0242: after stopSelf() the process must stay up until
+     * ActivityManager has finished the destroy handshake - a SIGKILL
+     * that lands first makes the death look like a crash, the
+     * outstanding deliveries are rescheduled to the next process and
+     * the restart loop returns (start -> self-kill). */
+    private static final long STOP_KILL_DELAY_MS = 1000;
 
     static {
         System.loadLibrary("de_host");
     }
 
     private final IBinder binder = new Binder();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable killProcessRunnable =
+            () -> Process.killProcess(Process.myPid());
     private Thread moduleThread;
     // Held while the module runs: with the screen off, Doze and Wi-Fi power
     // save otherwise stretch de_comm's server pings and the UDP telemetry
@@ -84,8 +93,12 @@ public abstract class DeModuleService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         startForegroundNotification();
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-            stopModule(startId);
+            stopModule(startId, (flags & START_FLAG_REDELIVERY) != 0);
         } else if (intent != null && ACTION_START.equals(intent.getAction())) {
+            /* a START outlives any scheduled stop-kill - the module this
+             * process is about to host must not die for an old stop
+             * decision. */
+            mainHandler.removeCallbacks(killProcessRunnable);
             startModule(intent.getStringArrayExtra(EXTRA_ARGS));
         }
         // AN-0064: START_STICKY resurrected killed services with a null
@@ -188,24 +201,40 @@ public abstract class DeModuleService extends Service {
         return all;
     }
 
-    private void stopModule(int startId) {
-        nativeRequestStop();
+    private void stopModule(int startId, boolean redelivered) {
+        if (redelivered) {
+            /* DE-0242: a rescheduled STOP belongs to a process that
+             * already died - a live module in this process was wanted
+             * and must not stop for a stale command. Consume the
+             * delivery only. */
+            Log.i(TAG, getModuleName() + " stale redelivered STOP - consumed only");
+            stopSelfResult(startId);
+            return;
+        }
         final Thread t = moduleThread;
         if (t != null) {
+            nativeRequestStop();
             try {
                 t.join(STOP_GRACE_MS);
             } catch (InterruptedException ignored) {
             }
+            moduleThread = null;
+            releaseLocks();
         }
-        releaseLocks();
-        /* stopSelfResult consumes the STOP delivery up front; the kill
-         * still runs after onStartCommand returns - dying mid-delivery
-         * made ActivityManager reschedule the intent as a crashed
-         * service and the redelivery looped (start -> self-kill ->
-         * restart). */
-        stopSelfResult(startId);
-        new Handler(Looper.getMainLooper()).post(
-                () -> Process.killProcess(Process.myPid()));
+        /* AN-0064 still wants the process gone so nothing native
+         * survives a stop - even an empty process must exit or
+         * `pidof` callers (and the sim) read the husk as a live
+         * module. DE-0242: every START delivery stays outstanding
+         * until the service is stopped, so startRequested was still
+         * true at the kill - ActivityManager logged the death as a
+         * crash, rescheduled the deliveries to the next process (which
+         * self-killed on the replayed STOP) and throttled the restart.
+         * stopSelf() clears the whole started state; the delay lets
+         * AMS finish the destroy handshake and lets a following START
+         * cancel the kill, so the death is clean - no crash restart,
+         * no rescheduled deliveries. */
+        stopSelf();
+        mainHandler.postDelayed(killProcessRunnable, STOP_KILL_DELAY_MS);
     }
 
     private void copyAssetsIfMissing(File workDir) {
