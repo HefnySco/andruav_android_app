@@ -34,6 +34,7 @@ import ap.andruav_ap.denative.providers.phone.PhoneHealthConfig;
 import ap.andruav_ap.denative.providers.phone.PhoneHealthMonitor;
 import ap.andruav_ap.denative.providers.phone.PhoneProvider;
 import ap.andruav_ap.denative.providers.phone.PhoneSmsConfig;
+import ap.andruav_ap.denative.providers.phone.ScreenMarker;
 import ap.andruav_ap.denative.providers.sound.AndroidSoundBackend;
 import ap.andruav_ap.denative.providers.sound.SoundProvider;
 import ap.andruav_ap.denative.providers.sound.SoundProviderConfig;
@@ -215,8 +216,12 @@ public class DeAndroidModuleService extends Service {
         smsConfig.contacts = SmsKeywords.contactBook(
                 Preference.getSmsAllowedContacts(this));
         smsConfig.sender = (number, text) -> SMS.sendSMS(number, text);
+        // AN-0208: the screen landing target joins the same provider as
+        // the show_marker/hide_marker actions - a real display, wired
+        // always, like the sound namespace.
         final PhoneProvider phoneProvider = new PhoneProvider(
-                PhoneHealthConfig.defaults(), PhoneDevices.shared(this), smsConfig);
+                PhoneHealthConfig.defaults(), PhoneDevices.shared(this), smsConfig,
+                new ScreenMarker(this));
         providers.add(phoneProvider);
         // "sound" namespace: say/play/stop + per-clip actions and the
         // sound.<clip>.* event surface - TO-BE section 5.1. Registered

@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
@@ -510,5 +511,147 @@ public class PhoneProviderTest {
                 spec -> null, (delay, task) -> {});
         assertEquals(1, bank.specs().size());
         assertEquals(PhoneOutputSpec.KIND_SCREEN, bank.specs().get(0).kind);
+    }
+
+    // ------------------------------------------------------------------
+    // AN-0208: screen landing target
+    // ------------------------------------------------------------------
+
+    /** Records show/hide calls instead of launching the activity. */
+    private static final class FakeMarker implements MarkerDriver {
+        MarkerTags.Family family;
+        int id = -1;
+        Double sizeMm;
+        int hides;
+        String fail;
+
+        @Override
+        public String show(final MarkerTags.Family family, final int id,
+                           final Double sizeMm, final JSONObject result) {
+            if (fail != null) return fail;
+            this.family = family;
+            this.id = id;
+            this.sizeMm = sizeMm;
+            try {
+                result.put("family", family.name).put("id", id)
+                        .put("marker_px", 640).put("size_mm", 101.0);
+            } catch (org.json.JSONException e) {
+                return "result: " + e;
+            }
+            return null;
+        }
+
+        @Override
+        public String hide() {
+            ++hides;
+            return fail;
+        }
+    }
+
+    private PhoneProvider makeMarkerProvider(final FakeMarker marker) {
+        m_driver = new FakeDriver();
+        m_scheduler = new ManualScheduler();
+        m_bank = new PhoneOutputBank(PhoneDevices.defaultSpecs(),
+                spec -> m_driver, m_scheduler);
+        m_provider = new PhoneProvider(PhoneHealthConfig.defaults(), m_bank,
+                new PhoneSmsConfig(), marker);
+        return m_provider;
+    }
+
+    @Test
+    public void advertDeclaresMarkerActionsOnlyWithDriver() throws Exception {
+        JSONObject advert = (JSONObject) makeMarkerProvider(new FakeMarker())
+                .adverts().get(0);
+        assertEquals("", CapSchema.cap_validate_advert(advert));
+        final JSONObject actions = advert.getJSONObject("actions");
+        assertTrue(actions.has("show_marker"));
+        assertTrue(actions.has("hide_marker"));
+        assertEquals("string", actions.getJSONObject("show_marker")
+                .getJSONObject("params").getJSONObject("family").getString("type"));
+
+        // a health-only provider (no marker driver) stays quiet
+        advert = (JSONObject) makeProvider().adverts().get(0);
+        assertFalse(advert.getJSONObject("actions").has("show_marker"));
+        assertFalse(advert.getJSONObject("actions").has("hide_marker"));
+    }
+
+    @Test
+    public void showMarkerReachesDriverAndAnswersSize() throws Exception {
+        final FakeMarker marker = new FakeMarker();
+        final PhoneProvider provider = makeMarkerProvider(marker);
+        final Sink sink = new Sink();
+        provider.invoke("m1", "phone", "show_marker",
+                new JSONObject().put("family", "tag36h11").put("id", 7),
+                10000, sink);
+        assertNull(sink.err);
+        assertSame(MarkerTags.find("tag36h11"), marker.family);
+        assertEquals(7, marker.id);
+        assertNull(marker.sizeMm);
+        assertEquals(101.0, sink.ok.getDouble("size_mm"), 0.001);
+        assertEquals(640, sink.ok.getInt("marker_px"));
+    }
+
+    @Test
+    public void showMarkerValidatesFamilyIdAndSize() throws Exception {
+        final FakeMarker marker = new FakeMarker();
+        final PhoneProvider provider = makeMarkerProvider(marker);
+
+        Sink sink = new Sink();
+        provider.invoke("m2", "phone", "show_marker",
+                new JSONObject().put("family", "warp").put("id", 0), 10000, sink);
+        assertNotNull(sink.err);
+
+        sink = new Sink();
+        provider.invoke("m3", "phone", "show_marker",
+                new JSONObject().put("family", "tag36h11"), 10000, sink);
+        assertNotNull(sink.err);
+
+        sink = new Sink();
+        provider.invoke("m4", "phone", "show_marker",
+                new JSONObject().put("family", "tag36h11").put("id", 99999),
+                10000, sink);
+        assertNotNull(sink.err);
+
+        sink = new Sink();
+        provider.invoke("m5", "phone", "show_marker",
+                new JSONObject().put("family", "tag36h11").put("id", 0)
+                        .put("size_mm", -4), 10000, sink);
+        assertNotNull(sink.err);
+
+        // size_mm reaches the driver; a driver error surfaces verbatim
+        sink = new Sink();
+        provider.invoke("m6", "phone", "show_marker",
+                new JSONObject().put("family", "DICT_4X4_50").put("id", 3)
+                        .put("size_mm", 60), 10000, sink);
+        assertNull(sink.err);
+        assertEquals(60.0, marker.sizeMm, 0.001);
+
+        marker.fail = "marker does not fit the screen";
+        sink = new Sink();
+        provider.invoke("m7", "phone", "show_marker",
+                new JSONObject().put("family", "tag36h11").put("id", 0),
+                10000, sink);
+        assertNotNull(sink.err);
+        assertTrue(sink.err.contains("does not fit"));
+    }
+
+    @Test
+    public void hideMarkerIsIdempotent() throws Exception {
+        final FakeMarker marker = new FakeMarker();
+        final PhoneProvider provider = makeMarkerProvider(marker);
+
+        Sink sink = new Sink();
+        provider.invoke("h1", "phone", "hide_marker", new JSONObject(), 10000, sink);
+        assertNull(sink.err);
+        assertTrue(sink.ok.getBoolean("hidden"));
+
+        provider.invoke("h2", "phone", "hide_marker", new JSONObject(), 10000, sink);
+        assertEquals(2, marker.hides);
+
+        // no driver wired: an explicit unavailable answer
+        final PhoneProvider bare = makeProvider();
+        sink = new Sink();
+        bare.invoke("h3", "phone", "hide_marker", new JSONObject(), 10000, sink);
+        assertNotNull(sink.err);
     }
 }

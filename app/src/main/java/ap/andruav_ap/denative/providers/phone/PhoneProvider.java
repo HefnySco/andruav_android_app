@@ -84,6 +84,7 @@ public class PhoneProvider implements DeCapabilityProvider {
     private final PhoneHealthTracker m_tracker;
     private final PhoneOutputBank m_bank;
     private final PhoneSmsConfig m_sms;
+    private final MarkerDriver m_marker;
     private final Object m_publish_lock = new Object();
     private final Set<String> m_ignored_once = new HashSet<>();
     /** sms_send send times inside the rate window (config send_limit). */
@@ -107,7 +108,13 @@ public class PhoneProvider implements DeCapabilityProvider {
 
     public PhoneProvider(PhoneHealthConfig config, final PhoneOutputBank bank,
                          final PhoneSmsConfig sms) {
+        this(config, bank, sms, null);
+    }
+
+    public PhoneProvider(PhoneHealthConfig config, final PhoneOutputBank bank,
+                         final PhoneSmsConfig sms, final MarkerDriver marker) {
         this.m_sms = sms;
+        this.m_marker = marker;
         this.m_tracker = new PhoneHealthTracker(config);
         this.m_tracker.setListener(new PhoneHealthTracker.Listener() {
             @Override
@@ -238,6 +245,28 @@ public class PhoneProvider implements DeCapabilityProvider {
                                 "text", _kv("type", "string"))));
             }
 
+            // AN-0208: the screen as a precision-landing target. The
+            // actions are advertised whenever a marker driver is wired
+            // (the screen hardware is always present on a phone).
+            if (m_marker != null) {
+                actions.put("show_marker", _kv(
+                        "desc", "show a landing-target marker full screen at "
+                                + "full brightness; the result carries the "
+                                + "physical marker size_mm from the display metrics",
+                        "params", _kv(
+                                "family", _kv("type", "string",
+                                        "desc", "tag family: " + MarkerTags.names()),
+                                "id", _kv("type", "int", "min", 0,
+                                        "desc", "marker id inside the family"),
+                                "size_mm", _kv("type", "number", "min", 1,
+                                        "unit", "mm", "optional", true,
+                                        "desc", "largest marker edge allowed; "
+                                                + "absent fills the screen"))));
+                actions.put("hide_marker", _kv(
+                        "desc", "hide the landing-target marker",
+                        "timeout_s", 5));
+            }
+
             if (actions.length() > 0) advert.put("actions", actions);
             if (resources.length() > 0) advert.put("resources", resources);
             if (patterns.length() > 0) advert.put("event_patterns", patterns);
@@ -246,7 +275,10 @@ public class PhoneProvider implements DeCapabilityProvider {
                     + "}; facts: phone.<key>.went_on|went_off {v,src}; "
                     + "facts: battery_low {v}, overheat {temp_c}, net_lost, net_back"
                     + "; facts: phone.sms_<kw>.received {contact,age_s}; "
-                    + "action: phone.sms_send {contact,text}");
+                    + "action: phone.sms_send {contact,text}"
+                    + (m_marker != null
+                            ? "; actions: phone.show_marker {family,id,size_mm?}, "
+                            + "phone.hide_marker" : ""));
             return advert;
         } catch (JSONException e) {
             // a literal advert never fails; a bad merge keeps the health surface
@@ -356,6 +388,15 @@ public class PhoneProvider implements DeCapabilityProvider {
         // health-only provider.
         if ("sms_send".equals(act)) {
             _invoke_sms_send(params, sink);
+            return;
+        }
+        // AN-0208: the screen landing target needs no output bank either.
+        if ("show_marker".equals(act)) {
+            _invoke_show_marker(params, sink);
+            return;
+        }
+        if ("hide_marker".equals(act)) {
+            _invoke_hide_marker(sink);
             return;
         }
         if (m_bank == null) {
@@ -557,6 +598,64 @@ public class PhoneProvider implements DeCapabilityProvider {
         }
         m_sms.sender.send(number, text);
         sink.ok(_kv("contact", contact, "sent", true));
+    }
+
+    /**
+     * AN-0208: {@code phone.show_marker {family, id, size_mm?}} - draws
+     * the tag full screen through the {@link MarkerDriver}. The reply
+     * carries the physical {@code size_mm} the de_precland layout tool
+     * is built from.
+     */
+    private void _invoke_show_marker(final JSONObject params, final ResultSink sink) {
+        if (m_marker == null) {
+            sink.err("phone.show_marker not available on this unit");
+            return;
+        }
+        final String family_name = params.optString("family", "");
+        final MarkerTags.Family family = MarkerTags.find(family_name);
+        if (family == null) {
+            sink.err("phone.show_marker: unknown family '" + family_name
+                    + "' (known: " + MarkerTags.names() + ")");
+            return;
+        }
+        final Object id_obj = params.opt("id");
+        if (!(id_obj instanceof Number)) {
+            sink.err("phone.show_marker needs 'id' (int)");
+            return;
+        }
+        final int id = ((Number) id_obj).intValue();
+        if (id < 0 || id >= family.count()) {
+            sink.err("phone.show_marker: id " + id + " out of range for "
+                    + family.name + " (0.." + (family.count() - 1) + ")");
+            return;
+        }
+        final Double size_mm = params.has("size_mm")
+                ? params.optDouble("size_mm") : null;
+        if (size_mm != null && size_mm <= 0) {
+            sink.err("phone.show_marker: size_mm must be positive");
+            return;
+        }
+        final JSONObject result = new JSONObject();
+        final String err = m_marker.show(family, id, size_mm, result);
+        if (err != null) {
+            sink.err("phone.show_marker: " + err);
+            return;
+        }
+        sink.ok(result);
+    }
+
+    /** {@code phone.hide_marker}: drop the marker; idempotent. */
+    private void _invoke_hide_marker(final ResultSink sink) {
+        if (m_marker == null) {
+            sink.err("phone.hide_marker not available on this unit");
+            return;
+        }
+        final String err = m_marker.hide();
+        if (err != null) {
+            sink.err("phone.hide_marker: " + err);
+            return;
+        }
+        sink.ok(_kv("hidden", true));
     }
 
     /**
