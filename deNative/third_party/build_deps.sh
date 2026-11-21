@@ -51,10 +51,26 @@ extract_fresh() {
 fetch_and_verify "OpenSSL" "$OPENSSL_ARCHIVE" "$OPENSSL_URL" "$OPENSSL_SHA256"
 fetch_and_verify "curl"    "$CURL_ARCHIVE"    "$CURL_URL"    "$CURL_SHA256"
 fetch_and_verify "Boost"   "$BOOST_ARCHIVE"   "$BOOST_URL"   "$BOOST_SHA256"
+fetch_and_verify "OpenCV"  "$OPENCV_ARCHIVE"  "$OPENCV_URL"  "$OPENCV_SHA256"
+fetch_and_verify "opencv_contrib" "$OPENCV_CONTRIB_ARCHIVE" "$OPENCV_CONTRIB_URL" "$OPENCV_CONTRIB_SHA256"
+fetch_and_verify "onnxruntime" "$ONNXRT_ARCHIVE" "$ONNXRT_URL" "$ONNXRT_SHA256"
 
 extract_fresh "openssl" "$OPENSSL_ARCHIVE"
 extract_fresh "curl"    "$CURL_ARCHIVE"
 extract_fresh "boost"   "$BOOST_ARCHIVE"
+extract_fresh "opencv"  "$OPENCV_ARCHIVE"
+extract_fresh "opencv_contrib" "$OPENCV_CONTRIB_ARCHIVE"
+
+# ONNX Runtime ships as an Android AAR (a zip): jni/<abi>/libonnxruntime.so
+# plus a headers/ directory with the C and C++ APIs.
+extract_onnxruntime_aar() {
+    local dest_dir="$SRC_DIR/onnxruntime"
+    echo ">>> extracting onnxruntime AAR"
+    rm -rf "$dest_dir"
+    mkdir -p "$dest_dir"
+    unzip -q "$DOWNLOADS_DIR/$ONNXRT_ARCHIVE" -d "$dest_dir"
+}
+extract_onnxruntime_aar
 
 build_openssl() {
     local abi="$1" out="$2"
@@ -115,6 +131,56 @@ install_boost_headers() {
     cp -a "$SRC_DIR/boost/boost" "$out/include/"
 }
 
+# AN-0198: de_perceive / de_tracker / de_precland need OpenCV (objdetect
+# ArUco on 4.7+; contrib tracking for KCF) built static per ABI, and the
+# ONNX Runtime Android AAR (XNNPACK EP) unpacked beside it.
+build_opencv() {
+    local abi="$1" out="$2"
+    local build_dir="$SRC_DIR/opencv/build-$abi"
+    rm -rf "$build_dir"
+    mkdir -p "$build_dir"
+    echo ">>> OpenCV $OPENCV_VER configure: $abi -> $out/opencv"
+    cmake -S "$SRC_DIR/opencv" -B "$build_dir" \
+        -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+        -DANDROID_ABI="$abi" \
+        -DANDROID_PLATFORM="$API" \
+        -DANDROID_STL=c++_shared \
+        -DOPENCV_EXTRA_MODULES_PATH="$SRC_DIR/opencv_contrib/modules" \
+        -DBUILD_LIST=core,imgproc,imgcodecs,video,objdetect,tracking,calib3d,features2d,flann \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DBUILD_ANDROID_PROJECTS=OFF \
+        -DBUILD_ANDROID_EXAMPLES=OFF \
+        -DBUILD_TESTS=OFF \
+        -DBUILD_PERF_TESTS=OFF \
+        -DBUILD_EXAMPLES=OFF \
+        -DBUILD_JAVA=OFF \
+        -DBUILD_PROTOBUF=OFF \
+        -DWITH_PROTOBUF=OFF \
+        -DWITH_CUDA=OFF \
+        -DWITH_VULKAN=OFF \
+        -DWITH_OPENGL=OFF \
+        -DWITH_IPP=OFF \
+        -DBUILD_IPP_IW=OFF \
+        -DWITH_KLEIDICV=OFF \
+        -DWITH_OBSENSOR=OFF \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$out/opencv"
+    cmake --build "$build_dir" -j"$(nproc)"
+    # ade is fetched by the configure but is only a dep of the skipped gapi
+    # module - OpenCVConfig still imports it, so build it before install.
+    cmake --build "$build_dir" --target ade -j"$(nproc)"
+    cmake --install "$build_dir"
+}
+
+install_onnxruntime() {
+    local abi="$1" out="$2"
+    local aar_dir="$SRC_DIR/onnxruntime"
+    echo ">>> ONNX Runtime $ONNXRT_VER: $abi -> $out"
+    mkdir -p "$out/lib" "$out/include"
+    cp "$aar_dir/jni/$abi/libonnxruntime.so" "$out/lib/"
+    cp -a "$aar_dir/headers/." "$out/include/"
+}
+
 build_smoke() {
     local abi="$1" out="$2"
     local build_dir="$SMOKE_DIR/build-$abi"
@@ -134,6 +200,8 @@ for abi in $ABIS; do
     build_openssl "$abi" "$out"
     build_curl "$abi" "$out"
     install_boost_headers "$abi" "$out"
+    build_opencv "$abi" "$out"
+    install_onnxruntime "$abi" "$out"
 done
 
 for abi in $ABIS; do
@@ -145,8 +213,9 @@ echo "=== build_deps summary ==="
 for abi in $ABIS; do
     out="$OUT_DIR/$abi"
     echo "[$abi] $out"
-    find "$out/lib" -maxdepth 1 -name '*.a' -printf '    lib/%f (%s bytes)\n' 2>/dev/null | sort
+    find "$out/lib" -maxdepth 1 \( -name '*.a' -o -name '*.so' \) -printf '    lib/%f (%s bytes)\n' 2>/dev/null | sort
     [ -d "$out/include/boost/beast" ] && echo "    include/boost/beast/ present"
+    find "$out/opencv" -name 'libopencv_*.a' -printf '    opencv: %f\n' 2>/dev/null | sort
     find "$SMOKE_DIR/build-$abi" -name '*.so' -printf '    smoke: %p\n'
 done
 echo "=== done ==="
