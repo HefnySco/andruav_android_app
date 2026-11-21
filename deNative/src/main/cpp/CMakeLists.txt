@@ -27,6 +27,11 @@ add_library(de_host SHARED de_host.cpp)
 find_library(log-lib log)
 target_link_libraries(de_host ${log-lib})
 
+# AN-0197: JNI frame-bus producer (memfd ring + Unix socket + SCM_RIGHTS)
+# for ap.andruav_ap.denative.framebus.FrameBusProducer.
+add_library(de_framebus SHARED de_framebus.cpp)
+target_link_libraries(de_framebus ${log-lib})
+
 # Upstream DroneEngage modules, synced into deNative/external/ by
 # deNative/sync_sources.sh (see deNative/sources.lock).
 set(DE_EXTERNAL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../external)

@@ -29,6 +29,7 @@ import ap.andruav_ap.communication.AndruavDeBusClient;
 import ap.andruav_ap.denative.config.DeConfigGenerator;
 import ap.andruav_ap.denative.config.DeConfigWriter;
 import ap.andruav_ap.denative.config.DeConfigSync;
+import ap.andruav_ap.denative.framebus.FrameBusCamera;
 import ap.andruav_ap.services.DeAndroidModuleService;
 import ap.andruavmiddlelibrary.preference.Preference;
 import ap.andruavmiddlelibrary.preference.PreferenceValidator;
@@ -203,6 +204,12 @@ public final class NativeUnitController {
             bounceModule(supervisor, DeUnitSupervisor.Module.DE_MAVLINK);
         }
 
+        // AN-0197: the frame bus comes up with the unit - it is the
+        // Android v4l2loopback, so consumers find the socket even while
+        // no WebRTC session runs (a replay_file config feeds it instead
+        // of the camera on the emulator).
+        FrameBusCamera.start(app);
+
         // B2: the app-side databus module (capability surface) joins the unit.
         // DE-0029: a single START is not reliable - a background-start denial
         // or a late module init leaves andruav_phone off the bus forever, so
@@ -283,6 +290,7 @@ public final class NativeUnitController {
         DeConfigSync.stop(app);
         app.startService(new Intent(app, DeAndroidModuleService.class)
                 .setAction(DeAndroidModuleService.ACTION_STOP));
+        FrameBusCamera.stop();
         final DeUnitSupervisor supervisor = DeUnitSupervisor.get();
         supervisor.init(app);
         supervisor.stop(DeUnitSupervisor.Module.DE_COMM);
