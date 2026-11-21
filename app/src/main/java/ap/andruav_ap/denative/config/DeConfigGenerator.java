@@ -33,6 +33,7 @@ public final class DeConfigGenerator {
 
     public static final String COMM = "de_comm";
     public static final String MAVLINK = "de_mavlink";
+    public static final String PERCEIVE = "de_perceive";
 
     /** Preference keys that seed the comm-loss failsafe (DE-0027/AN-0074). */
     public static final String PREF_FAILSAFE_ON_COMM_LOST = "pref_failsafe_on_comm_lost";
@@ -71,6 +72,19 @@ public final class DeConfigGenerator {
     static String mavlinkConfigText(final String templateJson, final boolean failsafeOn,
                                     final String failsafeMode, final DeConfigSettings s) {
         return seedMavlinkNtrip(seedMavlinkFailsafe(templateJson, failsafeOn, failsafeMode), s);
+    }
+
+    /**
+     * AN-0200: the de_perceive config text - asset template with the
+     * frame-bus socket seeded. The producer path is only known on the
+     * phone (filesDir) or from the framebus override config, so the
+     * template cannot carry it. Pure, so the unit tests can drive it.
+     */
+    static String perceiveConfigText(final String templateJson, final String socketPath) {
+        final String safePath = (socketPath == null) ? ""
+                : socketPath.replace("\"", "");
+        return templateJson.replaceAll("(\"frame_bus_socket\"\\s*:\\s*)\"[^\"]*\"",
+                "$1\"" + safePath + "\"");
     }
 
     /** AN-0168: appends the NTRIP caster keys the native CNtripClient reads
@@ -333,9 +347,17 @@ public final class DeConfigGenerator {
                     digest(DeConfigWriter.mavlinkArgs(s), s.fcType + "", s.fcBaud + "", s.fcBtMac,
                             failsafeOn + "", failsafeMode));
             boolean mav = (mavConfigWritten && !ntripOnly) || mavArgs;
+            // de_perceive (AN-0200): stock template + the frame-bus socket
+            // the producer actually uses (the framebus override config can
+            // move it off the default filesDir path).
+            final boolean perceive = writePrivate(
+                    new File(moduleDir(context, PERCEIVE), PERCEIVE + ".config.module.json"),
+                    perceiveConfigText(asset(context, PERCEIVE),
+                            ap.andruav_ap.denative.framebus.FrameBusConfig.load(context).socketPath));
             Log.i(TAG, "regenerate: comm=" + comm + "(args=" + commArgs + ")"
                     + " mav=" + mav + "(file=" + mavConfigWritten
-                    + " args=" + mavArgs + " ntripOnly=" + ntripOnly + ")");
+                    + " args=" + mavArgs + " ntripOnly=" + ntripOnly + ")"
+                    + " perceive=" + perceive);
             if (comm) {
                 changed.add(COMM);
             }
@@ -349,6 +371,9 @@ public final class DeConfigGenerator {
                 if (listener != null) {
                     listener.onMavlinkRuntimeConfig(mavlinkNtripConfig(s));
                 }
+            }
+            if (perceive) {
+                changed.add(PERCEIVE);
             }
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "config generation failed", e);

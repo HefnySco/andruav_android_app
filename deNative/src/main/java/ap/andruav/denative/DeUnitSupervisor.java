@@ -22,7 +22,7 @@ import java.util.EnumMap;
  */
 public class DeUnitSupervisor {
 
-    public enum Module {DE_COMM, DE_MAVLINK}
+    public enum Module {DE_COMM, DE_MAVLINK, DE_PERCEIVE}
 
     public enum State {RUNNING, STOPPED, RESTARTING}
 
@@ -142,11 +142,29 @@ public class DeUnitSupervisor {
     }
 
     private static String procSuffix(Module module) {
-        return module == Module.DE_COMM ? "de_comm" : "de_mavlink";
+        switch (module) {
+            case DE_COMM:
+                return "de_comm";
+            case DE_MAVLINK:
+                return "de_mavlink";
+            case DE_PERCEIVE:
+                return "de_perceive";
+            default:
+                return "de_unknown";
+        }
     }
 
     private static Class<?> serviceClass(Module module) {
-        return module == Module.DE_COMM ? DeCommService.class : DeMavlinkService.class;
+        switch (module) {
+            case DE_COMM:
+                return DeCommService.class;
+            case DE_MAVLINK:
+                return DeMavlinkService.class;
+            case DE_PERCEIVE:
+                return DePerceiveService.class;
+            default:
+                return DeCommService.class;
+        }
     }
 
     private void startServiceProcess(Module module, ModuleState state, String action) {

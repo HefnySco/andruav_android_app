@@ -77,7 +77,7 @@ A unit participates through **four contracts**, all frozen on Linux:
  │   ├─ PhoneProvider      ns phone  (screen/torch/vibrate + health, facts)  │
  │   ├─ Stm32GpioProvider  ns gpio   (STM32-F411 over serial)  [future]      │
  │   ├─ FC core (NDK)      mavlink_sdk + de_mavlink nav adapter/payload/proxy│
- │   └─ DetectProvider     ns detect (on-device model)        [optional]     │
+ │   └─ (perception: native de_perceive/de_tracker/de_precland, §5.7)       │
  │  PositionSource → 9102-equivalent (phone GPS / FC GPS / static)          │
  └──────────────────────────────────────────────────────────────────────────┘
 ```
@@ -367,13 +367,29 @@ resources of §5.2 (`resources` + `event_patterns`, per-resource actions).
 Thresholds in config; edge-only with hysteresis. A static phone mission can
 then `on_exit` cleanly or report before the battery dies.
 
-### 5.7 `detect` — optional, later
+### 5.7 Perception — the native de_perceive, de_tracker and de_precland (superseded design)
 
-An on-device person/vehicle detector (TFLite/NNAPI) producing observations
-projected to `detect.detected {cls, pos, unc, conf}` with the de_common
-projector (already pulled in by the NDK build). It owns `detect` only when no
-other owner exists (S14). This makes a phone a real "spotter" for 4B
-confirmation policies.
+> **Changed on 2026-11-21 (discussion AN-0194, epic AN-0195).** The earlier
+> plan here was a Java `DetectProvider` (TFLite/NNAPI) with its own `detect`
+> namespace. That plan is replaced. The phone does not get a phone-only
+> AI namespace.
+
+The phone runs the same C++ modules as a Linux unit. They are built with the
+NDK, and each module runs in its own process (the AN-0024 pattern):
+
+| Module | Namespace | Messages |
+|---|---|---|
+| `de_perceive` | `perceive_<cam_id>` | 6546 `AI_OBSERVATIONS` (legacy 1076/1077) |
+| `de_tracker` | `visual_tracker` | lock / unlock / track / start / stop |
+| `de_precland` | `precision_landing` | 6536 / 6537 / 6538 → native de_mavlink → `LANDING_TARGET` |
+
+- Frames come from a **frame bus** (shared-memory ring + Unix socket) that
+  the camera service fills. It replaces V4L2 / v4l2loopback (AN-0196, AN-0197).
+- Detector runtime: ONNX Runtime Mobile first (XNNPACK), LiteRT with the GPU
+  delegate in phase 2 (AN-0203). NNAPI is not a target.
+- One phone camera at a time. The modules share the stream.
+- The world model projects the observations with the de_common projector, as on
+  Linux. Missions written for a Pi perception unit run unchanged on the phone.
 
 ### 5.8 `gpio` — STM32-F411 serial GPIO extension (future)
 
@@ -420,7 +436,7 @@ Future plan, not scheduled. A small STM32-F411 board gives a phone real pins
 | **T3 — fleet participant** | Fleet clock; 1090/1091 (dedupe, ack/retry, TTL, sticky facts); 1092 roster from `PositionSource` + `phone`; 1093 consume; 1094 prepare/ready/start/abort | The phone joins multi-unit operations: emits facts others trigger on and triggers on theirs (cross-unit = fact → local `do`) | M (logic is native) |
 | **F — FC core swap (D4)** | NDK `mavlink_sdk` + de_mavlink `mission/`, `payload/`, `udp_proxy/`, `geofence/`, modes; `JniPort` for USB and Bluetooth; `ControlBoard_DeMavlink` behind a setting; parity checklist; then ClientLib hidden | One FC stack for Linux and Android; DEU1 token and signing come from the shared code | L (can run in parallel with T1/T2 once the NDK skeleton from T2 exists) |
 | **T4 — flight unit** | Enable de_mavlink's nav adapter (from F) against the native supervisor; PAUSED policy and contingencies; SITL scenarios in simulation_land | Phone-as-companion flies v2 flight missions exactly like de_mavlink | M (was XL with a Java nav adapter) |
-| **T5 — dynamic missions** | Enable 2.3 (templates); evaluator/generators/alloc/approval are already in the native lib; add the `detect` provider | The phone takes allocated sectors / confirms targets | M (+ detector) |
+| **T5 — dynamic missions** | Enable 2.3 (templates); evaluator/generators/alloc/approval are already in the native lib; perception from the native modules of §5.7 (epic AN-0195) | The phone takes allocated sectors / confirms targets | M (perception in AN-0195) |
 | **Phase 6** | Nothing on the unit; webclient live-run, approvals and replay read 1087/1088/1090–1094 | — | — |
 
 Recommended order: **T0 → T1 → T2 → T3**, with **F** in parallel once the NDK skeleton exists; T4 then becomes a medium step instead of a rewrite. T1

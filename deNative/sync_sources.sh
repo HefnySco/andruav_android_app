@@ -144,15 +144,26 @@ mode_sync() {
         mkdir -p "$dest"
         git -C "$src" archive "$sha" | tar -x -C "$dest"
 
-        # Populate the pinned src/de_common submodule content, if any.
-        sub="$(git -C "$src" ls-tree "$sha" src/de_common | awk '{print $3}')"
+        # Populate the pinned de_common submodule content, if any. Most
+        # modules carry the gitlink at src/de_common; yolo keeps it at the
+        # repo root with src/de_common a symlink into it, so read the root
+        # entry when the src one is a symlink (mode 120000) and fill the
+        # link target instead.
+        local sub_tree sub sub_dest
+        sub_tree="$(git -C "$src" ls-tree "$sha" src/de_common)"
+        sub="$(awk '{print $3}' <<<"$sub_tree")"
+        sub_dest="$dest/src/de_common"
+        if [ -n "$sub" ] && [ "$(awk '{print $1}' <<<"$sub_tree")" = "120000" ]; then
+            sub="$(git -C "$src" ls-tree "$sha" de_common | awk '{print $3}')"
+            sub_dest="$dest/de_common"
+        fi
         if [ -n "$sub" ]; then
             local sub_src co=""
             [ "$src" = "$CACHE_DIR/$name.git" ] || co="$src"
             sub_src="$(resolve_de_common "$co" "$sub")"
-            echo ">>>   src/de_common @ ${sub:0:8} from $sub_src"
-            mkdir -p "$dest/src/de_common"
-            git -C "$sub_src" archive "$sub" | tar -x -C "$dest/src/de_common"
+            echo ">>>   de_common @ ${sub:0:8} from $sub_src"
+            mkdir -p "$sub_dest"
+            git -C "$sub_src" archive "$sub" | tar -x -C "$sub_dest"
         fi
     done
 
@@ -212,7 +223,13 @@ for_each_pin() {
         co="$(find_checkout "$name")"
         [ -n "$co" ] && has_commit "$co" "$sha" || die "$name: no local checkout with ${sha:0:8} (set DE_WORKSPACE)"
         "$fn" "$co" "$sha" "${PIN_URLS[$i]}"
-        sub="$(git -C "$co" ls-tree "$sha" src/de_common | awk '{print $3}')"
+        # See mode_sync: a src/de_common symlink means the gitlink is at root.
+        local sub_tree
+        sub_tree="$(git -C "$co" ls-tree "$sha" src/de_common)"
+        if [ -n "$sub_tree" ] && [ "$(awk '{print $1}' <<<"$sub_tree")" = "120000" ]; then
+            sub_tree="$(git -C "$co" ls-tree "$sha" de_common)"
+        fi
+        sub="$(awk '{print $3}' <<<"$sub_tree")"
         if [ -n "$sub" ] && [[ "$seen" != *" $sub "* ]]; then
             seen+="$sub "
             local dc

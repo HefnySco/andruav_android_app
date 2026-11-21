@@ -176,12 +176,17 @@ public final class NativeUnitController {
         // (FCB screen) on the command line, read
         // fresh from the preferences on every (re)start.
         supervisor.setArgsProvider(module -> {
-            if (module != DeUnitSupervisor.Module.DE_COMM) {
+            if (module == DeUnitSupervisor.Module.DE_COMM) {
+                final String[] args = DeConfigGenerator.commArgs();
+                sCommVerifySsl = DeConfigWriter.verifySsl(args);
+                return args;
+            }
+            if (module == DeUnitSupervisor.Module.DE_MAVLINK) {
                 return DeConfigGenerator.mavlinkArgs();
             }
-            final String[] args = DeConfigGenerator.commArgs();
-            sCommVerifySsl = DeConfigWriter.verifySsl(args);
-            return args;
+            // de_perceive takes no extra argv - its config file carries
+            // everything (the frame-bus socket is generated into it).
+            return null;
         });
 
         List<String> changed = regenerateQuietly(app);
@@ -209,6 +214,14 @@ public final class NativeUnitController {
         // no WebRTC session runs (a replay_file config feeds it instead
         // of the camera on the emulator).
         FrameBusCamera.start(app);
+
+        // AN-0200: de_perceive rides the same camera feature - the bus is
+        // its frame source, so it starts and stops with it. When the bus
+        // is disabled in framebus.config.json there is no source, so the
+        // process never starts at all.
+        if (ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled) {
+            supervisor.start(DeUnitSupervisor.Module.DE_PERCEIVE);
+        }
 
         // B2: the app-side databus module (capability surface) joins the unit.
         // DE-0029: a single START is not reliable - a background-start denial
@@ -290,9 +303,11 @@ public final class NativeUnitController {
         DeConfigSync.stop(app);
         app.startService(new Intent(app, DeAndroidModuleService.class)
                 .setAction(DeAndroidModuleService.ACTION_STOP));
-        FrameBusCamera.stop();
+        // de_perceive stops before its frame source goes away.
         final DeUnitSupervisor supervisor = DeUnitSupervisor.get();
         supervisor.init(app);
+        supervisor.stop(DeUnitSupervisor.Module.DE_PERCEIVE);
+        FrameBusCamera.stop();
         supervisor.stop(DeUnitSupervisor.Module.DE_COMM);
         supervisor.stop(DeUnitSupervisor.Module.DE_MAVLINK);
         ap.andruav_ap.communication.NativeUnitMirror.clearOwnUdpProxy();
@@ -364,7 +379,8 @@ public final class NativeUnitController {
     public static String describeNativeState() {
         final DeUnitSupervisor supervisor = DeUnitSupervisor.get();
         return "native unit · de_comm " + supervisor.getState(DeUnitSupervisor.Module.DE_COMM)
-                + " · de_mavlink " + supervisor.getState(DeUnitSupervisor.Module.DE_MAVLINK);
+                + " · de_mavlink " + supervisor.getState(DeUnitSupervisor.Module.DE_MAVLINK)
+                + " · de_perceive " + supervisor.getState(DeUnitSupervisor.Module.DE_PERCEIVE);
     }
 
     /**

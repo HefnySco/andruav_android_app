@@ -85,8 +85,14 @@ public final class DeConfigSync implements SharedPreferences.OnSharedPreferenceC
     private final java.util.Map<String, Runnable> pendingStart = new java.util.HashMap<>();
 
     private void restart(String module) {
-        final DeUnitSupervisor.Module m = DeConfigGenerator.COMM.equals(module)
-                ? DeUnitSupervisor.Module.DE_COMM : DeUnitSupervisor.Module.DE_MAVLINK;
+        final DeUnitSupervisor.Module m;
+        if (DeConfigGenerator.COMM.equals(module)) {
+            m = DeUnitSupervisor.Module.DE_COMM;
+        } else if (DeConfigGenerator.PERCEIVE.equals(module)) {
+            m = DeUnitSupervisor.Module.DE_PERCEIVE;
+        } else {
+            m = DeUnitSupervisor.Module.DE_MAVLINK;
+        }
         // Restart through the supervisor: a raw ACTION_STOP looked like a
         // crash to it, so it queued its own START that later hit the new
         // instance ("restart on repeated START") - a restart loop. Keep only

@@ -59,3 +59,7 @@ set(Boost_NO_SYSTEM_PATHS ON CACHE BOOL "" FORCE)
 
 add_subdirectory(${DE_EXTERNAL_DIR}/droneengage_communication_pro build_de_comm)
 add_subdirectory(${DE_EXTERNAL_DIR}/droneengage_mavlink build_de_mavlink)
+
+# AN-0200: de_perceive (onnx backend) — reads phone camera frames off the
+# frame bus instead of V4L2; hosts as libde_perceive.so in :de_perceive.
+add_subdirectory(${DE_EXTERNAL_DIR}/droneengage_yolo_ai_generic build_de_perceive)
