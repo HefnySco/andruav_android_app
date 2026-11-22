@@ -20,3 +20,5 @@ chronological, commit-referenced summary, see [`../CHANGELOG.md`](../CHANGELOG.m
 - [GPS Injection](GPS-Injection.md) — feeding the phone's GNSS fix to the flight controller as
   `GPS_INPUT`: data path, 10 Hz timing, field mapping, the EKF3/arming checks it must pass, and
   SITL testing.
+- [Perceive On Phone](Perceive-On-Phone.md) — `de_perceive` (ONNX) as a native app module:
+  measured frame-bus FPS and capture→6546 latency on the reference phone (AN-0201).
