@@ -4,7 +4,6 @@ import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
-import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.IOException;
@@ -22,7 +21,7 @@ import ap.andruavmiddlelibrary.webrtc.camera.Nv21Copy;
  * Playback loops the file. Pacing follows the buffers' presentation
  * timestamps by default; replay_fps in the config overrides with a
  * fixed rate. tm_capture is stamped at write time on the
- * CLOCK_MONOTONIC clock (SystemClock.elapsedRealtimeNanos).
+ * CLOCK_MONOTONIC clock (System.nanoTime).
  */
 public final class ReplayFrameSource {
 
@@ -148,7 +147,7 @@ public final class ReplayFrameSource {
                                 firstWallUs < 0 ? Long.MIN_VALUE : firstWallUs);
                         if (firstPtsUs < 0) {
                             firstPtsUs = info.presentationTimeUs;
-                            firstWallUs = SystemClock.elapsedRealtimeNanos() / 1000L;
+                            firstWallUs = System.nanoTime() / 1000L;
                         }
                         lastPtsUs = info.presentationTimeUs;
                         writeImage(codec, outIndex);
@@ -180,7 +179,7 @@ public final class ReplayFrameSource {
         if (firstPtsUs == Long.MIN_VALUE || firstWallUs == Long.MIN_VALUE) {
             return;   // first frame goes out at once
         }
-        final long wallNowUs = SystemClock.elapsedRealtimeNanos() / 1000L;
+        final long wallNowUs = System.nanoTime() / 1000L;
         final long dueUs = firstWallUs + (ptsUs - firstPtsUs);
         if (dueUs > wallNowUs) {
             sleepMs((dueUs - wallNowUs) / 1000L);
@@ -214,7 +213,7 @@ public final class ReplayFrameSource {
                     width, height, mNv21);
             mProducer.writeFrame(mNv21, width, height,
                     FrameBusProducer.FORMAT_NV21, width,
-                    SystemClock.elapsedRealtimeNanos() / 1000L);
+                    System.nanoTime() / 1000L);
         } finally {
             image.close();
         }

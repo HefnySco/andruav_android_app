@@ -124,6 +124,10 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     private boolean busStreamInSession;
     private boolean sessionYuvPath;
     private int cameraProfile = CameraProfile.DEFAULT;
+    // AF trigger CANCEL goes out in one capture only (AN-0214).
+    private boolean busAfCancelPending;
+    // The bus stream fell back to single YUV for this session only (AN-0214).
+    private boolean sessionYuvFallback;
 
     // Headless (bus-only) mode: initialized without a SurfaceTextureHelper,
     // runs its own camera thread and always takes the single-YUV session -
@@ -609,6 +613,8 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
      * whichever capturer's session is feeding the bus right now.
      */
     public static void requestBusProfile(final int profile) {
+        // Kept process-wide so a later capturer's session applies it too.
+        CameraProfileHolder.request(profile);
         final AndruavCameraCapturer target = sActiveProfileTarget;
         if (target != null) {
             target.requestCameraProfile(profile);
@@ -625,6 +631,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             return;
         }
         cameraProfile = profile;
+        busAfCancelPending = false;
         Logging.d(TAG, "camera profile " + profile + " requested");
         if (!sessionRunning || captureRequestBuilder == null) {
             return;   // applies when the next session is configured
@@ -639,6 +646,33 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             applyCameraProfile(captureRequestBuilder);
         }
         updateRepeatingRequest();
+        sendAfCancelOnce();
+    }
+
+    /**
+     * Send the AF trigger CANCEL in one capture (not the repeating
+     * request), when a lock-focus profile asked for it.
+     */
+    private void sendAfCancelOnce() {
+        if (!busAfCancelPending) {
+            return;
+        }
+        busAfCancelPending = false;
+        if (captureSession == null || cameraDevice == null || captureRequestBuilder == null) {
+            return;
+        }
+        try {
+            final CaptureRequest.Builder once =
+                    cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            once.addTarget(surface);
+            once.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
+            once.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                    CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
+            captureSession.capture(once.build(), null, cameraThreadHandler);
+            Logging.d(TAG, "AF trigger CANCEL sent in one capture.");
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            Logging.w(TAG, "AF trigger CANCEL one-shot failed: " + e);
+        }
     }
 
     /**
@@ -672,11 +706,17 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
                 }
             }
             if (offListed) {
-                // Cancel any in-flight AF scan, then freeze the lens.
+                // Freeze the lens. The AF trigger CANCEL is NOT set here: it
+                // must not stay in the repeating request - sendAfCancelOnce()
+                // sends it in a single capture.
                 requestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER,
-                        CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
+                        CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
                 requestBuilder.set(CaptureRequest.CONTROL_AF_MODE,
                         CameraMetadata.CONTROL_AF_MODE_OFF);
+                busAfCancelPending = true;
+            } else {
+                Logging.w(TAG, "camera profile lock focus: AF_MODE_OFF is not available, "
+                        + "focus stays automatic.");
             }
         }
         if (mods.fixZoom) {
@@ -1081,7 +1121,8 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             if (generation != yieldGeneration) {
                 return;   // a newer yield superseded this resume
             }
-            if (yieldedForStream && wantsCapture && !sessionRunning && !sessionOpening) {
+            if (DualStreamPolicy.shouldResumeBus(yieldedForStream, wantsCapture,
+                    sessionRunning, sessionOpening)) {
                 yieldedForStream = false;
                 Logging.d(TAG, "frame bus resumes the camera.");
                 openCameraSession(requestedWidth, requestedHeight, requestedFps);
@@ -1142,6 +1183,12 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             if (eventsListener != null) {
                 eventsListener.onCameraDisconnected();
             }
+            if (DualStreamPolicy.resumeAfterDisconnect(busOnly, wantsCapture)) {
+                // Camera2StillCapture or another app took the camera: the
+                // headless bus reopens it once the device is free again.
+                yieldedForStream = true;
+                scheduleResume();
+            }
         }
 
         @Override
@@ -1192,6 +1239,12 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
      * Called on the camera thread with cameraDevice set.
      */
     private void openSessionSurfaces(final int openGeneration) {
+        // The consumer's profile outlives capturers: a new session applies it.
+        final int wantedProfile = CameraProfileHolder.requested();
+        if (wantedProfile != cameraProfile) {
+            Logging.d(TAG, "new session applies camera profile " + wantedProfile);
+            cameraProfile = wantedProfile;
+        }
         final FrameBusSink sink = frameBusSink;
         final boolean busActive = sink != null && sink.isActive();
         final Integer hardwareLevel = cameraCharacteristics.get(
@@ -1199,8 +1252,8 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         final boolean legacyHardware = hardwareLevel != null
                 && hardwareLevel == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
         sessionYuvPath = DualStreamPolicy.useSingleYuvSession(
-                useYuvCapturePath, busOnly, busActive, legacyHardware);
-        if (sessionYuvPath && !useYuvCapturePath && !busOnly && busActive && legacyHardware) {
+                useYuvCapturePath || sessionYuvFallback, busOnly, busActive, legacyHardware);
+        if (sessionYuvPath && !useYuvCapturePath && !sessionYuvFallback && !busOnly && busActive && legacyHardware) {
             Logging.w(TAG, "LEGACY camera: frame bus uses the single YUV path.");
         }
 
@@ -1250,7 +1303,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         Logging.w(TAG, "capture session with frame-bus stream refused - "
                 + "falling back to the single YUV path.");
         busStreamInSession = false;
-        useYuvCapturePath = true;
+        sessionYuvFallback = true;   // this session only, not the whole process
         sessionYuvPath = true;
         if (busImageReader != null) {
             busImageReader.close();
@@ -1308,6 +1361,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             sessionOpening = false;
             sessionRunning = true;
             sActiveProfileTarget = AndruavCameraCapturer.this;
+            sendAfCancelOnce();
             if (busSplit) {
                 busRequestBuilder = newBusRequestBuilder();
                 cameraThreadHandler.postDelayed(busStillRunnable, BUS_STILL_PERIOD_MS);
@@ -1437,7 +1491,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             if (sink != null && sink.isActive()) {
                 // The shared NV21 copy feeds the frame bus too - the bus
                 // follows the capture size on the single-YUV path.
-                sink.writeFrame(nv21Data, width, height, image.getTimestamp() / 1000L);
+                sink.writeFrame(nv21Data, width, height, busTimestampUsec(image));
             }
             if (capturerObserver != null) {
                 final VideoFrame frame = new VideoFrame(
@@ -1487,7 +1541,20 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             busNv21Data = new byte[Nv21Copy.nv21Length(width, height)];
         }
         yuv420ToNv21(image, busNv21Data);
-        sink.writeFrame(busNv21Data, width, height, image.getTimestamp() / 1000L);
+        sink.writeFrame(busNv21Data, width, height, busTimestampUsec(image));
+    }
+
+    /** Image timestamp as CLOCK_MONOTONIC us - the frame-bus tm_capture clock. */
+    private long busTimestampUsec(final Image image) {
+        boolean boottime = false;
+        if (cameraCharacteristics != null) {
+            final Integer source = cameraCharacteristics.get(
+                    CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
+            boottime = source != null
+                    && source == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
+        }
+        return FrameClock.toMonotonicUsec(image.getTimestamp(), boottime,
+                android.os.SystemClock.elapsedRealtimeNanos(), System.nanoTime());
     }
 
     private static void yuv420ToNv21(final Image image, final byte[] nv21) {
@@ -1521,6 +1588,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             captureSession = null;
         }
         captureRequestBuilder = null;
+        sessionYuvFallback = false;
         if (imageReader != null) {
             imageReader.close();
             imageReader = null;

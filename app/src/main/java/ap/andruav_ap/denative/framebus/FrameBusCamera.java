@@ -10,6 +10,7 @@ import ap.andruavmiddlelibrary.webrtc.camera.AndruavCameraControl;
 import ap.andruavmiddlelibrary.webrtc.camera.CameraProfile;
 import ap.andruavmiddlelibrary.webrtc.camera.FrameBusSink;
 import ap.andruavmiddlelibrary.webrtc.camera.Nv21Copy;
+import ap.andruavmiddlelibrary.webrtc.camera.Nv21Scale;
 
 /**
  * App-side owner of the frame bus (AN-0197): starts the native producer
@@ -40,7 +41,12 @@ public final class FrameBusCamera implements FrameBusSink {
     private Thread mRequestThread;
     private AndruavCameraCapturer mBusCapturer;
     private ReplayFrameSource mReplay;
-    private boolean mDropLogged;
+    private final StartStopGate mGate = new StartStopGate();
+    private volatile int mMaxPayload;
+    private int mLoggedScaleW;
+    private int mLoggedScaleH;
+    private byte[] mScaleBuf;
+    private int mRefused;
 
     private FrameBusCamera() {
     }
@@ -74,6 +80,14 @@ public final class FrameBusCamera implements FrameBusSink {
 
     private void startInternal(final Context app) {
         final FrameBusConfig config = FrameBusConfig.load(app);
+        // stop() during the start leaves nothing running: the gate skips the
+        // body after a stop and makes stop() wait for a running body.
+        if (!mGate.runStart(() -> startBody(app, config))) {
+            Log.i(TAG, "frame bus stopped before start finished");
+        }
+    }
+
+    private void startBody(final Context app, final FrameBusConfig config) {
         mConfig = config;
         if (!config.enabled) {
             Log.i(TAG, "frame bus disabled in " + FrameBusConfig.FILE_NAME);
@@ -85,6 +99,7 @@ public final class FrameBusCamera implements FrameBusSink {
         }
         final int payload = Math.max(MIN_PAYLOAD_BYTES,
                 Nv21Copy.nv21Length(config.width, config.height));
+        mMaxPayload = payload;
         if (!mProducer.start(config.socketPath, config.slotCount, payload)) {
             Log.e(TAG, "frame bus producer failed on " + config.socketPath);
             return;
@@ -112,6 +127,10 @@ public final class FrameBusCamera implements FrameBusSink {
     }
 
     private void stopInternal() {
+        mGate.stop(this::teardown);
+    }
+
+    private void teardown() {
         mRunning = false;
         if (AndruavCameraCapturer.frameBusSink == this) {
             AndruavCameraCapturer.frameBusSink = null;
@@ -194,11 +213,33 @@ public final class FrameBusCamera implements FrameBusSink {
     @Override
     public void writeFrame(final byte[] nv21, final int width, final int height,
                            final long tmCaptureUsec) {
-        if (!mProducer.writeFrame(nv21, width, height,
-                FrameBusProducer.FORMAT_NV21, width, tmCaptureUsec) && !mDropLogged) {
-            mDropLogged = true;
-            Log.w(TAG, "dropped a frame over the ring capacity ("
-                    + width + "x" + height + ")");
+        byte[] data = nv21;
+        int w = width;
+        int h = height;
+        final int max = mMaxPayload;
+        if (max > 0 && Nv21Copy.nv21Length(width, height) > max) {
+            // Larger than a ring slot (single-YUV path): scale down instead
+            // of writing an empty slot.
+            final int[] fit = Nv21Scale.fitSize(width, height, max);
+            w = fit[0];
+            h = fit[1];
+            final int len = Nv21Copy.nv21Length(w, h);
+            if (mScaleBuf == null || mScaleBuf.length != len) {
+                mScaleBuf = new byte[len];
+            }
+            Nv21Scale.scale(nv21, width, height, mScaleBuf, w, h);
+            data = mScaleBuf;
+            if (mLoggedScaleW != width || mLoggedScaleH != height) {
+                mLoggedScaleW = width;
+                mLoggedScaleH = height;
+                Log.w(TAG, "frame " + width + "x" + height + " over the ring slot ("
+                        + max + " bytes) - scaled to " + w + "x" + h);
+            }
+        }
+        if (!mProducer.writeFrame(data, w, h,
+                FrameBusProducer.FORMAT_NV21, w, tmCaptureUsec)
+                && (mRefused++ % 100) == 0) {
+            Log.w(TAG, "frame bus write refused (" + w + "x" + h + "), count " + mRefused);
         }
     }
 

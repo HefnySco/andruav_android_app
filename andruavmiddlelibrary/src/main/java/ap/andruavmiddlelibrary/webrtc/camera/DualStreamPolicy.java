@@ -43,4 +43,25 @@ public final class DualStreamPolicy {
     public static boolean retryAsYuv(final boolean busStreamWasInSession) {
         return busStreamWasInSession;
     }
+
+    /**
+     * True when the headless bus capturer may reopen the camera: it had
+     * yielded (to a stream or because the device was taken), still wants
+     * capture, and has no session now.
+     */
+    public static boolean shouldResumeBus(final boolean yielded, final boolean wantsCapture,
+                                          final boolean sessionRunning,
+                                          final boolean sessionOpening) {
+        return yielded && wantsCapture && !sessionRunning && !sessionOpening;
+    }
+
+    /**
+     * True when a CameraDevice onDisconnected (another app or
+     * Camera2StillCapture took the camera) must schedule a resume: only
+     * the headless bus capturer, and only while it wants capture.
+     */
+    public static boolean resumeAfterDisconnect(final boolean busOnly,
+                                                final boolean wantsCapture) {
+        return busOnly && wantsCapture;
+    }
 }
