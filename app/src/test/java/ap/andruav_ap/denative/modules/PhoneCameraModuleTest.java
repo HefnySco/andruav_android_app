@@ -101,4 +101,109 @@ public class PhoneCameraModuleTest {
         mCamera.refresh();
         assertEquals(1, mLists.get(0).length());
     }
+
+    /////////////////////////////////////////////////////////////////// tracker sink (AN-0205)
+
+    private final List<float[]> mBoxes = new ArrayList<>();
+    private int mLostCalls;
+    private PhoneCameraModule mTracked;
+
+    private PhoneCameraModule trackedModule() {
+        if (mTracked == null) {
+            mTracked = new PhoneCameraModule(new PhoneCameraModule.Cameras() {
+                @Override
+                public boolean usable() {
+                    return true;
+                }
+
+                @Override
+                public JSONArray list() {
+                    return new JSONArray();
+                }
+            }, new PhoneCameraModule.Registrar() {
+                @Override
+                public void addFeature(String feature) {
+                }
+
+                @Override
+                public void setCameraList(JSONArray cameras) {
+                }
+            }, new PhoneCameraModule.Tracker() {
+                @Override
+                public void onTargetBox(float x, float y, float w, float h) {
+                    mBoxes.add(new float[]{x, y, w, h});
+                }
+
+                @Override
+                public void onTargetLost() {
+                    mLostCalls++;
+                }
+            });
+        }
+        return mTracked;
+    }
+
+    private static JSONObject trackerMsg(final int type, final JSONObject ms) throws Exception {
+        return new JSONObject()
+                .put("ty", "uv")
+                .put("mt", type)
+                .put("ms", ms);
+    }
+
+    private static JSONObject location(final boolean withTrk) throws Exception {
+        final JSONObject ms = new JSONObject()
+                .put("box", new JSONArray().put(0.4).put(0.3).put(0.2).put(0.1))
+                .put("t", new JSONArray().put(new JSONObject().put("x", 0.1).put("y", 0.0)));
+        if (withTrk) {
+            ms.put("trk", 7);
+        }
+        return ms;
+    }
+
+    private static JSONObject status(final int a) throws Exception {
+        return new JSONObject().put("a", a);
+    }
+
+    @Test
+    public void detectedLockSteersBoxesWithoutTrk() throws Exception {
+        final PhoneCameraModule camera = trackedModule();
+        camera.onMessage(trackerMsg(1044, status(1)));          // DETECTED
+        camera.onMessage(trackerMsg(1043, location(false)));    // manual-lock box, no trk
+        assertEquals(1, mBoxes.size());
+        assertEquals(0.4, mBoxes.get(0)[0], 0.001);
+        assertEquals(0.3, mBoxes.get(0)[1], 0.001);
+        assertEquals(0.2, mBoxes.get(0)[2], 0.001);
+        assertEquals(0.1, mBoxes.get(0)[3], 0.001);
+    }
+
+    @Test
+    public void aiBoundBoxSteersWithoutDetectedFirst() throws Exception {
+        final PhoneCameraModule camera = trackedModule();
+        camera.onMessage(trackerMsg(1043, location(true)));     // trk bound
+        assertEquals(1, mBoxes.size());
+    }
+
+    @Test
+    public void boxWithoutLockReportsLost() throws Exception {
+        final PhoneCameraModule camera = trackedModule();
+        camera.onMessage(trackerMsg(1043, location(false)));    // no lock held
+        assertEquals(0, mBoxes.size());
+        assertEquals(1, mLostCalls);
+    }
+
+    @Test
+    public void lostAndStoppedReleaseTheLock() throws Exception {
+        final PhoneCameraModule camera = trackedModule();
+        camera.onMessage(trackerMsg(1044, status(1)));          // DETECTED
+        camera.onMessage(trackerMsg(1043, location(false)));
+        assertEquals(1, mBoxes.size());
+        camera.onMessage(trackerMsg(1044, status(0)));          // LOST
+        assertEquals(1, mLostCalls);
+        camera.onMessage(trackerMsg(1043, location(false)));    // box after loss
+        assertEquals(1, mBoxes.size());
+        assertEquals(2, mLostCalls);
+        camera.onMessage(trackerMsg(1044, status(1)));
+        camera.onMessage(trackerMsg(1044, status(3)));          // STOPPED
+        assertEquals(3, mLostCalls);
+    }
 }

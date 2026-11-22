@@ -123,6 +123,8 @@ public final class PhoneBusModules {
 
         PhoneCameraModule camera = null;
         if (cameras != null) {
+            m_track_zoom = new TrackZoomDriver();
+            m_track_zoom.start();
             final CModule cameraBus = new CModule();
             camera = new PhoneCameraModule(cameras, new PhoneCameraModule.Registrar() {
                 @Override
@@ -136,7 +138,7 @@ public final class PhoneBusModules {
                     // before init the ID is built by init() itself
                     if (cameraBus.cUDPClient != null) cameraBus.createJSONID(true);
                 }
-            });
+            }, m_track_zoom);
             m_camera_bus = cameraBus;
             m_camera = camera;
             m_version = version;
@@ -164,6 +166,7 @@ public final class PhoneBusModules {
     // registered before CAMERA was granted would never earn the C/V letters.
     private PhoneCameraModule m_camera;
     private CModule m_camera_bus;
+    private TrackZoomDriver m_track_zoom;
     private boolean m_camera_open;
     private String m_version;
     private int m_s2s_port;
@@ -183,13 +186,17 @@ public final class PhoneBusModules {
         m_camera.refresh();
         m_camera_open = open(m_camera_bus, CModule.MODULE_CLASS_VIDEO, PhoneCameraModule.MODULE_ID,
                 PhoneCameraModule.MODULE_KEY, m_version, PhoneCameraModule.messageFilter(),
-                jMsg -> { }, m_s2s_port);
+                m_camera::onMessage, m_s2s_port);
         return m_camera_open;
     }
 
     public synchronized void stop() {
         m_stopped = true;
         AndruavWSClientBase.setFlashCamHandler(null);
+        if (m_track_zoom != null) {
+            m_track_zoom.stop();
+            m_track_zoom = null;
+        }
         if (m_timer != null) {
             m_timer.shutdownNow();
             m_timer = null;

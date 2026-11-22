@@ -3,6 +3,8 @@ package ap.andruav_ap.denative.modules;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import de.databus.Messages;
+
 /**
  * The phone camera as a DroneEngage camera module (class "camera"), so a
  * native unit looks like a Pi running de_camera:
@@ -14,12 +16,14 @@ import org.json.JSONObject;
  * <li>{@code m} carries the camera list in the de_camera format, which de_comm
  * answers 1012 CameraList requests from (de_modules_manager updateCameraList
  * reads id, ln, r, v, active, p and s from every entry).</li>
+ * <li>the module also consumes de_tracker's 1043/1044 intermodule stream:
+ * a held lock's target box steers the WebRTC stream's digital zoom, and a
+ * lost track or a released lock restores zoom 1 (AN-0205).</li>
  * </ul>
- * Only the registration lives here. The camera commands (1005 remote execute,
- * 1021 signaling, zoom/switch/flash, take image) stay on andruav_phone, which
- * already runs them through the app's FPV and still-capture code; the list
- * here is the same one that code answers with, so both 1012 replies carry
- * the same camera ids.
+ * The camera commands (1005 remote execute, 1021 signaling, zoom/switch/flash,
+ * take image) stay on andruav_phone, which already runs them through the app's
+ * FPV and still-capture code; the list here is the same one that code answers
+ * with, so both 1012 replies carry the same camera ids.
  * <p>
  * Features are advertised only once the phone has a camera and the app holds
  * the CAMERA permission; PhoneBusModules opens the module only then, since
@@ -33,6 +37,11 @@ public final class PhoneCameraModule {
 
     public static final String FEATURE_CAPTURE_IMAGE = "C";
     public static final String FEATURE_CAPTURE_VIDEO = "V";
+
+    // TrackingTarget_STATUS_TRACKING_* (de_common messages.hpp)
+    private static final int STATUS_LOST = 0;
+    private static final int STATUS_DETECTED = 1;
+    private static final int STATUS_STOPPED = 3;
 
     /** Keys de_comm reads unconditionally from every camera entry. */
     static final String[] REQUIRED_KEYS = {"id", "ln", "r", "v", "active", "p", "s"};
@@ -54,14 +63,34 @@ public final class PhoneCameraModule {
         void setCameraList(JSONArray cameras);
     }
 
+    /**
+     * Sink for de_tracker's lock stream (AN-0205): the box is normalized
+     * [0..1], top-left origin, in the frame-bus image coordinates.
+     */
+    public interface Tracker {
+        /** A 1043 box that belongs to the held lock. */
+        void onTargetBox(float x, float y, float w, float h);
+
+        /** Track lost, stopped, or a 1043 outside the held lock. */
+        void onTargetLost();
+    }
+
     private final Cameras m_cameras;
     private final Registrar m_registrar;
+    private final Tracker m_tracker;
     private boolean m_features_sent;
+    private boolean m_lock_detected;
     private String m_last_list;
 
     public PhoneCameraModule(final Cameras cameras, final Registrar registrar) {
+        this(cameras, registrar, null);
+    }
+
+    public PhoneCameraModule(final Cameras cameras, final Registrar registrar,
+                             final Tracker tracker) {
         m_cameras = cameras;
         m_registrar = registrar;
+        m_tracker = tracker;
     }
 
     /** True when the phone camera can be advertised now. */
@@ -69,9 +98,48 @@ public final class PhoneCameraModule {
         return m_cameras.usable();
     }
 
-    /** Nothing is subscribed - see the class comment. */
+    /** The module subscribes to de_tracker's 1043/1044 lock stream (AN-0205). */
     public static JSONArray messageFilter() {
-        return new JSONArray();
+        return new JSONArray()
+                .put(Messages.TYPE_AndruavMessage_TrackingTargetLocation)
+                .put(Messages.TYPE_AndruavMessage_TrackingTarget_STATUS);
+    }
+
+    /**
+     * One inbound databus frame (header + ms). Only intermodule ("uv")
+     * traffic is taken - a GCS-side frame with the same type must not steer
+     * the local zoom.
+     */
+    public void onMessage(final JSONObject jMsg) {
+        if (m_tracker == null) return;
+        if (!Messages.CMD_TYPE_INTERMODULE.equals(
+                jMsg.optString(Messages.INTERMODULE_ROUTING_TYPE))) return;
+        final JSONObject ms = jMsg.optJSONObject(Messages.ANDRUAV_PROTOCOL_MESSAGE_CMD);
+        if (ms == null) return;
+        final int type = jMsg.optInt(Messages.ANDRUAV_PROTOCOL_MESSAGE_TYPE, -1);
+        if (type == Messages.TYPE_AndruavMessage_TrackingTargetLocation) {
+            // ms.trk marks a box bound to an AI track; a manual pixel lock
+            // reports its box without trk, but the tracker only emits 1043
+            // while a lock is held - STATUS DETECTED is that gate. A box
+            // with neither means the lock is gone (search/hover target).
+            if (!ms.has("trk") && !m_lock_detected) {
+                m_tracker.onTargetLost();
+                return;
+            }
+            // ms.box is [x,y,w,h] normalized, top-left (the obs convention).
+            final JSONArray box = ms.optJSONArray("box");
+            if (box == null || box.length() < 4) return;
+            m_tracker.onTargetBox((float) box.optDouble(0, 0), (float) box.optDouble(1, 0),
+                    (float) box.optDouble(2, 0), (float) box.optDouble(3, 0));
+        } else if (type == Messages.TYPE_AndruavMessage_TrackingTarget_STATUS) {
+            final int status = ms.optInt("a", -1);
+            if (status == STATUS_DETECTED) {
+                m_lock_detected = true;
+            } else if (status == STATUS_LOST || status == STATUS_STOPPED) {
+                m_lock_detected = false;
+                m_tracker.onTargetLost();
+            }
+        }
     }
 
     /**

@@ -166,6 +166,18 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     private float zoomLevel = 0.0f;
     private int fixedOrientationDegrees = -1;
 
+    // Lock zoom (AN-0205). Camera thread only. While a box is steered the
+    // stream request carries a SCALER_CROP_REGION that follows it, and a
+    // session that also feeds the frame bus moves the bus surface onto
+    // timed one-shot full-FOV captures (one repeating request per
+    // session, so it cannot be split in place) - the detector keeps the
+    // whole view.
+    private static final long BUS_STILL_PERIOD_MS = 100;
+    private LockZoomController lockZoom;
+    private Rect lockCrop;
+    private boolean busSplit;
+    private CaptureRequest.Builder busRequestBuilder;
+
     /**
      * @param cameraId camera2 id to capture from, or null to auto-pick the
      *                 first back-facing camera (first id if none).
@@ -444,7 +456,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
 
         flashMode = onOff;
         if (sessionRunning && captureRequestBuilder != null) {
-            applyFlashMode();
+            applyFlashMode(captureRequestBuilder);
             if (!updateRepeatingRequest()) {
                 return;
             }
@@ -454,8 +466,8 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         }
     }
 
-    private void applyFlashMode() {
-        captureRequestBuilder.set(CaptureRequest.FLASH_MODE,
+    private void applyFlashMode(final CaptureRequest.Builder requestBuilder) {
+        requestBuilder.set(CaptureRequest.FLASH_MODE,
                 flashMode == AndruavCameraControl.FLASH_ON
                         ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
     }
@@ -506,7 +518,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             return;
         }
         if (sessionRunning && captureRequestBuilder != null) {
-            applyZoom();
+            applyZoom(captureRequestBuilder);
             if (!updateRepeatingRequest()) {
                 return;
             }
@@ -520,14 +532,44 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         return zoomRatioRange != null && zoomRatioRange.getUpper() > 1.0f;
     }
 
-    private void applyZoom() {
+    /**
+     * True while the steered lock crop owns the stream's zoom: a lock crop
+     * exists, the session can split the bus away from it (not the shared
+     * single-YUV output), and no fixed-zoom profile is active.
+     */
+    private boolean lockCropEngaged() {
+        if (lockCrop == null || sessionYuvPath) {
+            return false;
+        }
+        final CameraProfile.Mods mods = CameraProfile.modsFor(cameraProfile);
+        return mods == null || !mods.fixZoom;
+    }
+
+    private void applyZoom(final CaptureRequest.Builder requestBuilder) {
+        if (lockCropEngaged()) {
+            // Steering needs an off-centre crop, so SCALER_CROP_REGION -
+            // CONTROL_ZOOM_RATIO only zooms about the centre and would
+            // win over the crop, so pin it at 1x while the lock drives.
+            if (useZoomRatio()) {
+                requestBuilder.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1.0f);
+            }
+            requestBuilder.set(CaptureRequest.SCALER_CROP_REGION, lockCrop);
+            return;
+        }
         // API 30+: CONTROL_ZOOM_RATIO lets the HAL pick the lens (tele on
         // multi-lens phones) and wins over SCALER_CROP_REGION when both
         // are present, so only one mechanism is ever written.
         if (useZoomRatio()) {
-            captureRequestBuilder.set(CaptureRequest.CONTROL_ZOOM_RATIO,
+            requestBuilder.set(CaptureRequest.CONTROL_ZOOM_RATIO,
                     ZoomMath.zoomRatio(zoomLevel,
                             zoomRatioRange.getLower(), zoomRatioRange.getUpper()));
+            // A released lock must not leave its crop behind - reset it to
+            // the whole array (the ratio still wins while it is not 1x).
+            final Rect activeArray = cameraCharacteristics.get(
+                    CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            if (activeArray != null) {
+                requestBuilder.set(CaptureRequest.SCALER_CROP_REGION, new Rect(activeArray));
+            }
             return;
         }
         if (!isZoomSupported()) {
@@ -541,7 +583,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         final int[] crop = ZoomMath.cropRegion(
                 activeArray.left, activeArray.top, activeArray.width(), activeArray.height(),
                 zoomLevel, zoomMax);
-        captureRequestBuilder.set(CaptureRequest.SCALER_CROP_REGION,
+        requestBuilder.set(CaptureRequest.SCALER_CROP_REGION,
                 new Rect(crop[0], crop[1], crop[2], crop[3]));
     }
 
@@ -587,12 +629,15 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         if (!sessionRunning || captureRequestBuilder == null) {
             return;   // applies when the next session is configured
         }
-        // Re-apply the default keys first so clearing a profile restores
-        // focus/stabilization/zoom, then let the profile override them.
-        applyZoom();
-        chooseStabilizationMode(captureRequestBuilder);
-        chooseFocusMode(captureRequestBuilder);
-        applyCameraProfile();
+        // A fixed-zoom profile releases the bus split (and back again on
+        // clear), then the keys re-apply on whatever builder is current.
+        updateBusSplit();
+        if (captureRequestBuilder != null) {
+            applyZoom(captureRequestBuilder);
+            chooseStabilizationMode(captureRequestBuilder);
+            chooseFocusMode(captureRequestBuilder);
+            applyCameraProfile(captureRequestBuilder);
+        }
         updateRepeatingRequest();
     }
 
@@ -601,17 +646,17 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
      * request builder. No-op for the default profile. Called after the
      * normal setup so each key it touches is decided.
      */
-    private void applyCameraProfile() {
+    private void applyCameraProfile(final CaptureRequest.Builder requestBuilder) {
         final CameraProfile.Mods mods = CameraProfile.modsFor(cameraProfile);
         if (mods == null) {
             return;
         }
         if (mods.oisOff) {
-            captureRequestBuilder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+            requestBuilder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                     CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF);
         }
         if (mods.eisOff) {
-            captureRequestBuilder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+            requestBuilder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                     CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
         }
         if (mods.lockFocus) {
@@ -628,23 +673,239 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             }
             if (offListed) {
                 // Cancel any in-flight AF scan, then freeze the lens.
-                captureRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                requestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER,
                         CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
-                captureRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE,
+                requestBuilder.set(CaptureRequest.CONTROL_AF_MODE,
                         CameraMetadata.CONTROL_AF_MODE_OFF);
             }
         }
         if (mods.fixZoom) {
             if (useZoomRatio()) {
-                captureRequestBuilder.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1.0f);
+                requestBuilder.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1.0f);
             } else {
                 final Rect activeArray = cameraCharacteristics.get(
                         CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
                 if (activeArray != null) {
-                    captureRequestBuilder.set(CaptureRequest.SCALER_CROP_REGION,
+                    requestBuilder.set(CaptureRequest.SCALER_CROP_REGION,
                             new Rect(activeArray));
                 }
             }
+        }
+    }
+
+    /////////////////////////////////////////////////////////////////// lock zoom (AN-0205)
+
+    /**
+     * de_tracker target box for the held lock - normalized [0..1],
+     * top-left origin, in the frame-bus image coordinates. May be called
+     * from any thread; a headless bus capturer never takes it (its frames
+     * ARE the bus and must stay full field of view).
+     */
+    public static void trackTargetBox(final float x, final float y,
+                                      final float w, final float h) {
+        final AndruavCameraCapturer target = sActiveProfileTarget;
+        if (target != null && !target.busOnly) {
+            target.runOnCameraThread(() -> target.onTrackTargetBox(x, y, w, h));
+        }
+    }
+
+    /** Lock released or track lost - the crop returns to the full frame. */
+    public static void trackTargetLost() {
+        final AndruavCameraCapturer target = sActiveProfileTarget;
+        if (target != null && !target.busOnly) {
+            target.runOnCameraThread(target::onTrackTargetLost);
+        }
+    }
+
+    /** Steering pulse - the driver's ticker calls it while the lock may move. */
+    public static void trackTick(final long nowMs) {
+        final AndruavCameraCapturer target = sActiveProfileTarget;
+        if (target != null && !target.busOnly) {
+            target.runOnCameraThread(() -> target.onTrackTick(nowMs));
+        }
+    }
+
+    /** Creates the controller and maps it onto this session's active array. */
+    private void ensureLockZoom() {
+        if (lockZoom == null) {
+            lockZoom = new LockZoomController();
+        }
+        if (cameraCharacteristics == null) {
+            return;
+        }
+        final Rect activeArray =
+                cameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if (activeArray == null) {
+            return;
+        }
+        // The crop keeps the stream aspect so the picture is not squeezed.
+        final float aspect = captureFormat != null
+                ? captureFormat.width / (float) captureFormat.height
+                : activeArray.width() / (float) activeArray.height();
+        lockZoom.setFrame(activeArray.left, activeArray.top,
+                activeArray.width(), activeArray.height(), zoomMax, aspect);
+    }
+
+    private void onTrackTargetBox(final float x, final float y,
+                                  final float w, final float h) {
+        checkIsOnCameraThread();
+        ensureLockZoom();
+        lockZoom.onTargetBox(x, y, w, h, System.nanoTime() / 1000000L);
+        onTrackTick(System.nanoTime() / 1000000L);
+    }
+
+    private void onTrackTargetLost() {
+        checkIsOnCameraThread();
+        if (lockZoom == null) {
+            return;
+        }
+        lockZoom.onTargetLost();
+        onTrackTick(System.nanoTime() / 1000000L);
+    }
+
+    private void onTrackTick(final long nowMs) {
+        checkIsOnCameraThread();
+        if (lockZoom == null) {
+            return;
+        }
+        final int[] crop = lockZoom.tick(nowMs);
+        setLockCropOnCameraThread(lockZoom.zoomed()
+                ? new Rect(crop[0], crop[1], crop[2], crop[3]) : null);
+    }
+
+    /**
+     * Stores the steered crop and, on a running session, applies it: the
+     * stream request gets it, and the frame-bus surface is split onto its
+     * own full-FOV captures so the detector keeps the whole view.
+     */
+    private void setLockCropOnCameraThread(final Rect crop) {
+        checkIsOnCameraThread();
+        if (crop == null ? lockCrop == null : crop.equals(lockCrop)) {
+            return;
+        }
+        lockCrop = crop == null ? null : new Rect(crop);
+        Logging.d(TAG, "lock crop: " + (lockCrop == null ? "released" : lockCrop));
+        if (!sessionRunning || captureRequestBuilder == null) {
+            // Stored only - the next session applies it at configure.
+            return;
+        }
+        updateBusSplit();
+        if (captureRequestBuilder != null) {
+            applyZoom(captureRequestBuilder);
+        }
+        updateRepeatingRequest();
+    }
+
+    /**
+     * While the lock crop is engaged, the bus ImageReader cannot share the
+     * repeating request (it would inherit the crop), so it is removed from
+     * the stream request and fed by timed one-shot captures instead.
+     */
+    private void updateBusSplit() {
+        final boolean wantSplit = lockCropEngaged()
+                && busStreamInSession && busImageReader != null;
+        if (wantSplit == busSplit) {
+            return;
+        }
+        // Build before swapping - a refused builder keeps the old request.
+        final CaptureRequest.Builder stream = newStreamRequestBuilder(!wantSplit);
+        if (stream == null) {
+            return;
+        }
+        busSplit = wantSplit;
+        Logging.d(TAG, "frame bus " + (busSplit ? "split to full-FOV captures" : "merged back"));
+        cameraThreadHandler.removeCallbacks(busStillRunnable);
+        busRequestBuilder = null;
+        captureRequestBuilder = stream;
+        if (busSplit) {
+            busRequestBuilder = newBusRequestBuilder();
+            cameraThreadHandler.postDelayed(busStillRunnable, BUS_STILL_PERIOD_MS);
+        }
+    }
+
+    /**
+     * One-shot feed for the frame bus while the stream is zoomed: a
+     * capture() interleaves with the repeating request (it does not stop
+     * it) and may carry its own settings - here the full active array.
+     */
+    private final Runnable busStillRunnable = new Runnable() {
+        @Override
+        public void run() {
+            checkIsOnCameraThread();
+            if (!busSplit || !sessionRunning || captureSession == null
+                    || busRequestBuilder == null || busImageReader == null) {
+                return;
+            }
+            try {
+                captureSession.capture(busRequestBuilder.build(),
+                        captureCallback, cameraThreadHandler);
+            } catch (CameraAccessException | IllegalStateException e) {
+                Logging.w(TAG, "bus still capture failed: " + e);
+            }
+            cameraThreadHandler.postDelayed(this, BUS_STILL_PERIOD_MS);
+        }
+    };
+
+    /**
+     * The stream's repeating request: TEMPLATE_RECORD with the standard
+     * keys, the texture/YUV surface, and the frame-bus surface too unless
+     * the lock zoom split it away. Returns null when the device refuses
+     * the build - callers keep the previous request then.
+     */
+    private CaptureRequest.Builder newStreamRequestBuilder(final boolean includeBusTarget) {
+        try {
+            final CaptureRequest.Builder builder =
+                    cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                    new Range<>(captureFormat.framerate.min / fpsUnitFactor,
+                            captureFormat.framerate.max / fpsUnitFactor));
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, false);
+            applyFlashMode(builder);
+            applyZoom(builder);
+            chooseStabilizationMode(builder);
+            chooseFocusMode(builder);
+            applyCameraProfile(builder);
+            builder.addTarget(surface);
+            if (includeBusTarget && busStreamInSession && busImageReader != null) {
+                builder.addTarget(busImageReader.getSurface());
+            }
+            return builder;
+        } catch (CameraAccessException | IllegalStateException e) {
+            Logging.e(TAG, "newStreamRequestBuilder: " + e);
+            return null;
+        }
+    }
+
+    /**
+     * The frame bus's one-shot request while the lock split runs: the bus
+     * surface pinned to the whole active array (and zoom ratio 1x) so the
+     * detector keeps the full field of view.
+     */
+    private CaptureRequest.Builder newBusRequestBuilder() {
+        try {
+            final CaptureRequest.Builder builder =
+                    cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                    new Range<>(captureFormat.framerate.min / fpsUnitFactor,
+                            captureFormat.framerate.max / fpsUnitFactor));
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, false);
+            if (useZoomRatio()) {
+                builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1.0f);
+            }
+            final Rect activeArray =
+                    cameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            if (activeArray != null) {
+                builder.set(CaptureRequest.SCALER_CROP_REGION, new Rect(activeArray));
+            }
+            chooseStabilizationMode(builder);
+            chooseFocusMode(builder);
+            builder.addTarget(busImageReader.getSurface());
+            return builder;
+        } catch (CameraAccessException | IllegalStateException e) {
+            Logging.e(TAG, "newBusRequestBuilder: " + e);
+            return null;
         }
     }
 
@@ -694,6 +955,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             reportError("No supported capture formats.");
             return;
         }
+        ensureLockZoom();
 
         openCamera();
     }
@@ -1029,23 +1291,14 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
                 return;
             }
             captureSession = session;
+            // A lock held before this session opened starts it already split.
+            busSplit = lockCropEngaged() && busStreamInSession && busImageReader != null;
+            captureRequestBuilder = newStreamRequestBuilder(!busSplit);
+            if (captureRequestBuilder == null) {
+                reportError("Failed to build capture request.");
+                return;
+            }
             try {
-                captureRequestBuilder =
-                        cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-                captureRequestBuilder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                        new Range<>(captureFormat.framerate.min / fpsUnitFactor,
-                                captureFormat.framerate.max / fpsUnitFactor));
-                captureRequestBuilder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
-                captureRequestBuilder.set(CaptureRequest.CONTROL_AE_LOCK, false);
-                applyFlashMode();
-                applyZoom();
-                chooseStabilizationMode(captureRequestBuilder);
-                chooseFocusMode(captureRequestBuilder);
-                applyCameraProfile();
-                captureRequestBuilder.addTarget(surface);
-                if (busStreamInSession && busImageReader != null) {
-                    captureRequestBuilder.addTarget(busImageReader.getSurface());
-                }
                 session.setRepeatingRequest(captureRequestBuilder.build(), captureCallback, cameraThreadHandler);
             } catch (CameraAccessException | IllegalStateException e) {
                 reportError("Failed to start capture request. " + e);
@@ -1055,6 +1308,10 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             sessionOpening = false;
             sessionRunning = true;
             sActiveProfileTarget = AndruavCameraCapturer.this;
+            if (busSplit) {
+                busRequestBuilder = newBusRequestBuilder();
+                cameraThreadHandler.postDelayed(busStillRunnable, BUS_STILL_PERIOD_MS);
+            }
             firstFrameReported = false;
             if (!sessionYuvPath) {
                 startFrameListening();
@@ -1249,6 +1506,9 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         sessionOpening = false;
         sessionRunning = false;
         busStreamInSession = false;
+        busSplit = false;
+        busRequestBuilder = null;
+        cameraThreadHandler.removeCallbacks(busStillRunnable);
         if (sActiveProfileTarget == this) {
             sActiveProfileTarget = null;
         }
