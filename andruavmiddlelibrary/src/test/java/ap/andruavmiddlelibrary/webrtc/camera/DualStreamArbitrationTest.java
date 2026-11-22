@@ -44,4 +44,23 @@ public class DualStreamArbitrationTest {
         assertFalse(DualStreamPolicy.resumeAfterDisconnect(true, false));
         assertFalse(DualStreamPolicy.resumeAfterDisconnect(false, true));
     }
+
+    // AN-0221: a headless still never opens a camera a stream session
+    // claims - the open would evict the live FPV session.
+    @Test
+    public void stillNeverOpensAStreamClaimedCamera() {
+        assertFalse(DualStreamPolicy.stillMayOpenCamera(true));
+        assertTrue(DualStreamPolicy.stillMayOpenCamera(false));
+    }
+
+    // AN-0221: the bus yields only when its session is on the still's
+    // camera - or its id is unresolved (auto-pick takes the shared back
+    // camera). A still on a different camera leaves the bus alone.
+    @Test
+    public void busYieldsOnlyForAStillOnItsOwnCamera() {
+        assertTrue(DualStreamPolicy.busYieldsForStill(true, "0", "0"));
+        assertTrue(DualStreamPolicy.busYieldsForStill(true, null, "0"));
+        assertFalse(DualStreamPolicy.busYieldsForStill(true, "1", "0"));
+        assertFalse(DualStreamPolicy.busYieldsForStill(false, "0", "0"));
+    }
 }

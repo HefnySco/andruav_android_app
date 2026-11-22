@@ -1,12 +1,10 @@
-package ap.andruav_ap.denative.framebus;
+package ap.andruavmiddlelibrary.webrtc.camera;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
-
-import ap.andruavmiddlelibrary.webrtc.camera.FocusLockSequencer;
 
 /**
  * AN-0220: a lock-focus profile acquires focus before it freezes the

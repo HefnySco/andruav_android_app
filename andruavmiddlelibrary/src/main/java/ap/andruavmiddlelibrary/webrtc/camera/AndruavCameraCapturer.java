@@ -40,7 +40,9 @@ import org.webrtc.VideoFrame;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -105,13 +107,19 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     // Stream sessions that hold or are opening the camera (claimed in
     // openCameraSession, released in stopInternal). The bus never opens
     // while a claim exists - the stream's stopInternal schedules the
-    // resume instead (AN-0219).
+    // resume instead (AN-0219). A headless still capture borrows the
+    // same counter while it owns the device (AN-0221).
     private static final AtomicInteger sStreamClaims = new AtomicInteger();
+    // The camera ids the stream claims sit on, as a multiset (several
+    // capturers can claim the same id). A headless still refuses a
+    // claimed camera instead of evicting the live session (AN-0221).
+    private static final Map<String, Integer> sStreamClaimedIds = new HashMap<>();
 
     private final Context context;
     private final CameraManager cameraManager;
     private final Listener eventsListener;
-    private String cameraId;
+    // Read off the camera thread by the still-capture arbitration.
+    private volatile String cameraId;
 
     // Set by initialize(). The caller owns surfaceTextureHelper.
     private SurfaceTextureHelper surfaceTextureHelper;
@@ -167,6 +175,9 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     private final List<CountDownLatch> yieldLatches = new CopyOnWriteArrayList<>();
     // Camera thread only: this capturer's slot in sStreamClaims.
     private boolean streamClaimed;
+    // The id claimStream() registered in sStreamClaimedIds - cameraId may
+    // already carry the next switch target when releaseStream() runs.
+    private String claimedCameraId;
 
     // Camera switch state. Camera thread only.
     private List<String> cameraIds = Collections.emptyList();
@@ -1119,14 +1130,17 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
                 Logging.d(TAG, "frame bus open skipped - a stream session holds the camera.");
                 return;
             }
-        } else {
-            claimStream();
         }
 
         cameraId = resolveCameraId();
         if (cameraId == null) {
             reportError("No usable camera found.");
             return;
+        }
+        if (!busOnly) {
+            // Claimed once the id is known so sStreamClaimedIds records
+            // which camera the stream holds (AN-0221).
+            claimStream();
         }
 
         try {
@@ -1260,12 +1274,19 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     /**
      * Stream-side claim on the one shared camera (AN-0219): held from a
      * session's open until stopInternal, so the headless bus never opens
-     * (or resumes) into a live or starting stream session.
+     * (or resumes) into a live or starting stream session. Also records
+     * the claimed camera id so a headless still can refuse it (AN-0221).
+     * Camera thread only, once resolveCameraId() set cameraId.
      */
     private void claimStream() {
         if (!streamClaimed) {
             streamClaimed = true;
+            claimedCameraId = cameraId;
             sStreamClaims.incrementAndGet();
+            synchronized (sStreamClaimedIds) {
+                final Integer count = sStreamClaimedIds.get(claimedCameraId);
+                sStreamClaimedIds.put(claimedCameraId, count == null ? 1 : count + 1);
+            }
         }
     }
 
@@ -1273,6 +1294,17 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         if (streamClaimed) {
             streamClaimed = false;
             sStreamClaims.decrementAndGet();
+            synchronized (sStreamClaimedIds) {
+                final Integer count = sStreamClaimedIds.get(claimedCameraId);
+                if (count != null) {
+                    if (count <= 1) {
+                        sStreamClaimedIds.remove(claimedCameraId);
+                    } else {
+                        sStreamClaimedIds.put(claimedCameraId, count - 1);
+                    }
+                }
+            }
+            claimedCameraId = null;
         }
     }
 
@@ -1295,7 +1327,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             yieldedForStream = true;
             final boolean deviceHeld = cameraDevice != null;
             if (sessionRunning || sessionOpening || deviceHeld) {
-                Logging.d(TAG, "frame bus yields the camera to a stream session.");
+                Logging.d(TAG, "frame bus yields the camera to a stream or still session.");
                 stopInternal();
             }
             if (!deviceHeld) {
@@ -1330,6 +1362,59 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
                 openCameraSession(requestedWidth, requestedHeight, requestedFps);
             }
         }, BUS_RESUME_DELAY_MS);
+    }
+
+    /**
+     * Held by a headless still capture between {@link #beginStillCapture}
+     * and {@link #endStillCapture} - opaque to the caller.
+     */
+    public static final class StillCaptureLease {
+        private final AndruavCameraCapturer busOwner;
+
+        private StillCaptureLease(final AndruavCameraCapturer busOwner) {
+            this.busOwner = busOwner;
+        }
+    }
+
+    /**
+     * One-shared-camera arbitration for a headless still (AN-0221), the
+     * same rule the stream open applies: a direct openCamera while the
+     * bus or a stream session holds the device evicts that session.
+     * Returns null when a stream session claims this camera - the caller
+     * reports a clear error instead of opening it. Otherwise the call
+     * borrows the stream-claim counter (the bus's resume gate stays
+     * closed while it is up), makes the headless bus capturer yield the
+     * device, and hands back the lease to end after the still's device
+     * close.
+     */
+    public static StillCaptureLease beginStillCapture(final String cameraId) {
+        synchronized (sStreamClaimedIds) {
+            if (!DualStreamPolicy.stillMayOpenCamera(sStreamClaimedIds.containsKey(cameraId))) {
+                return null;
+            }
+            sStreamClaims.incrementAndGet();
+        }
+        final AndruavCameraCapturer busOwner = sBusOnlyInstance;
+        if (busOwner != null
+                && DualStreamPolicy.busYieldsForStill(
+                        busOwner.isSessionActive(), busOwner.cameraId, cameraId)) {
+            busOwner.yieldForStream();
+        }
+        return new StillCaptureLease(busOwner);
+    }
+
+    /**
+     * Drops the still's borrowed claim and schedules the bus resume.
+     * Call once the still's camera device is closed.
+     */
+    public static void endStillCapture(final StillCaptureLease lease) {
+        if (lease == null) {
+            return;
+        }
+        sStreamClaims.decrementAndGet();
+        if (lease.busOwner != null) {
+            lease.busOwner.scheduleResume();
+        }
     }
 
     private final class CameraStateCallback extends CameraDevice.StateCallback {

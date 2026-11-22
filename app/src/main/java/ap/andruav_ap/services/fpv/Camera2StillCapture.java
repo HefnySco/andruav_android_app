@@ -28,6 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.andruav.AndruavEngine;
 
+import ap.andruavmiddlelibrary.webrtc.camera.AndruavCameraCapturer;
+
 /**
  * Headless single-shot still capture: opens a Camera2 device with an
  * ImageReader(JPEG) surface only - no preview Surface, no Activity, works
@@ -35,6 +37,11 @@ import com.andruav.AndruavEngine;
  * (foreground, or a running foreground service of type camera). One call =
  * open -> one TEMPLATE_STILL_CAPTURE -> JPEG bytes -> close, so the device
  * is never held between bursts.
+ *
+ * The open goes through {@link AndruavCameraCapturer#beginStillCapture}:
+ * a camera a live stream session claims is refused up front (the open
+ * would evict it), and a headless bus capturer yields the device first
+ * and resumes after the still (AN-0221).
  *
  * Everything runs on a private HandlerThread; {@link #captureStill} blocks
  * the caller (the CameraController burst worker) until the JPEG arrives,
@@ -109,10 +116,23 @@ final class Camera2StillCapture {
         final CameraDevice[] device = new CameraDevice[1];
         final CameraCaptureSession[] session = new CameraCaptureSession[1];
 
+        // One shared camera (AN-0221): a direct openCamera here evicts a
+        // live stream session on this camera, or the headless bus session
+        // that owns it. The lease refuses the claimed camera and makes
+        // the bus yield the device first; it resumes on endStillCapture.
+        final AndruavCameraCapturer.StillCaptureLease lease =
+                AndruavCameraCapturer.beginStillCapture(cameraId);
+        if (lease == null) {
+            thread.quitSafely();
+            outcome.err = "camera '" + cameraId + "' is held by the live stream";
+            return outcome;
+        }
+
         final Runnable finish = () -> {
             try { if (session[0] != null) session[0].close(); } catch (Exception ignored) {}
             try { if (device[0] != null) device[0].close(); } catch (Exception ignored) {}
             try { if (reader[0] != null) reader[0].close(); } catch (Exception ignored) {}
+            AndruavCameraCapturer.endStillCapture(lease);
             thread.quitSafely();
             done.countDown();
         };
@@ -224,11 +244,13 @@ final class Camera2StillCapture {
             // App is in the background without camera eligibility (API 34):
             // the caller surfaces this as a failed shot.
             handler.removeCallbacks(watchdog);
+            AndruavCameraCapturer.endStillCapture(lease);
             thread.quitSafely();
             outcome.err = "camera access denied in background: " + e.getMessage();
             return outcome;
         } catch (CameraAccessException e) {
             handler.removeCallbacks(watchdog);
+            AndruavCameraCapturer.endStillCapture(lease);
             thread.quitSafely();
             outcome.err = "camera '" + cameraId + "' open failed: " + e.getMessage();
             return outcome;

@@ -80,4 +80,25 @@ public final class DualStreamPolicy {
                                                 final boolean wantsCapture) {
         return busOnly && wantsCapture;
     }
+
+    /**
+     * True when a headless still capture may open the camera: only while
+     * no stream session claims it. A claimed camera gets a clear error
+     * instead of an eviction (AN-0221).
+     */
+    public static boolean stillMayOpenCamera(final boolean streamClaimsCameraId) {
+        return !streamClaimsCameraId;
+    }
+
+    /**
+     * True when the headless bus capturer must yield the device to a
+     * headless still: its session is active on the same camera, or its
+     * camera id is not resolved yet - the auto-pick takes the shared
+     * back camera, so yield defensively (AN-0221).
+     */
+    public static boolean busYieldsForStill(final boolean busSessionActive,
+                                            final String busCameraId,
+                                            final String stillCameraId) {
+        return busSessionActive && (busCameraId == null || busCameraId.equals(stillCameraId));
+    }
 }
