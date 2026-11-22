@@ -214,7 +214,11 @@ public final class NativeUnitController {
             bounceModule(supervisor, DeUnitSupervisor.Module.DE_MAVLINK);
         }
         // DE-0256: de_perceive reads its config at start too.
-        if (perceiveWasUp && changed.contains(DeConfigGenerator.PERCEIVE)) {
+        // DE-0259: no bounce when the same change also disabled the
+        // frame bus - then the module has no frame source at all and
+        // the start below skips it anyway.
+        if (perceiveWasUp && changed.contains(DeConfigGenerator.PERCEIVE)
+                && ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled) {
             bounceModule(supervisor, DeUnitSupervisor.Module.DE_PERCEIVE);
         }
 
