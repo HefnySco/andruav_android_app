@@ -637,10 +637,15 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
      * whichever capturer's session is feeding the bus right now.
      */
     public static void requestBusProfile(final int profile) {
-        // Kept process-wide so a later capturer's session applies it too.
+        // Kept process-wide so a later bus session applies it too.
         CameraProfileHolder.request(profile);
         final AndruavCameraCapturer target = sActiveProfileTarget;
-        if (target != null) {
+        // The profile lands only on a headless bus session: a live stream
+        // session feeds the user's video, and the landing mods (focus
+        // lock, stab off, fixed zoom) freeze or reconfigure it mid-stream
+        // (AN-0222). While FPV owns the camera the request stays stored
+        // and the next bus session applies it.
+        if (target != null && DualStreamPolicy.busProfileAppliesToSession(target.busOnly)) {
             target.requestCameraProfile(profile);
         }
     }
@@ -651,6 +656,11 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     }
 
     private void setCameraProfileOnCameraThread(final int profile) {
+        if (!DualStreamPolicy.busProfileAppliesToSession(busOnly)) {
+            // A stream session never takes a bus-consumer profile - its
+            // lens-level mods would hit the user's video (AN-0222).
+            return;
+        }
         if (profile == cameraProfile) {
             return;
         }
@@ -1432,8 +1442,11 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
      * Called on the camera thread with cameraDevice set.
      */
     private void openSessionSurfaces(final int openGeneration) {
-        // The consumer's profile outlives capturers: a new session applies it.
-        final int wantedProfile = CameraProfileHolder.requested();
+        // The consumer's profile outlives capturers: a new bus session
+        // applies it. A stream session does not - its lens-level mods
+        // belong to the headless feed, not the user's video (AN-0222).
+        final int wantedProfile = DualStreamPolicy.busProfileAppliesToSession(busOnly)
+                ? CameraProfileHolder.requested() : CameraProfile.DEFAULT;
         if (wantedProfile != cameraProfile) {
             Logging.d(TAG, "new session applies camera profile " + wantedProfile);
             cameraProfile = wantedProfile;

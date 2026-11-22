@@ -45,6 +45,18 @@ public final class DualStreamPolicy {
     }
 
     /**
+     * True when a bus-consumer camera profile (de_precland
+     * profile=landing) may land on a session: only on a headless bus
+     * session. A live stream session feeds the user's video - the
+     * profile's lens-level mods (focus lock, stab off, fixed zoom) would
+     * freeze or reconfigure it mid-stream, so the stored request waits
+     * for the next bus session instead (AN-0222).
+     */
+    public static boolean busProfileAppliesToSession(final boolean busOnlySession) {
+        return busOnlySession;
+    }
+
+    /**
      * True when the headless bus capturer may reopen the camera: it had
      * yielded (to a stream or because the device was taken), still wants
      * capture, has no session now, and no stream session holds or is
