@@ -97,6 +97,13 @@ public final class DeConfigSync implements SharedPreferences.OnSharedPreferenceC
         } else {
             m = DeUnitSupervisor.Module.DE_MAVLINK;
         }
+        // DE-0256: the bus consumers need the frame bus as their source.
+        // With the bus disabled, stop them but do not start them again.
+        final boolean needsBus = m == DeUnitSupervisor.Module.DE_PERCEIVE
+                || m == DeUnitSupervisor.Module.DE_PRECLAND
+                || m == DeUnitSupervisor.Module.DE_TRACKER;
+        final boolean busOff = needsBus
+                && !ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled;
         // Restart through the supervisor: a raw ACTION_STOP looked like a
         // crash to it, so it queued its own START that later hit the new
         // instance ("restart on repeated START") - a restart loop. Keep only
@@ -106,6 +113,9 @@ public final class DeConfigSync implements SharedPreferences.OnSharedPreferenceC
             handler.removeCallbacks(old);
         }
         DeUnitSupervisor.get().stop(m);
+        if (busOff) {
+            return;
+        }
         final Runnable startLater = new Runnable() {
             @Override
             public void run() {

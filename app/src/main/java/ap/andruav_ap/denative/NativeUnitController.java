@@ -199,6 +199,9 @@ public final class NativeUnitController {
         final boolean mavWasUp = supervisor.getState(DeUnitSupervisor.Module.DE_MAVLINK)
                 == DeUnitSupervisor.State.RUNNING;
 
+        final boolean perceiveWasUp = supervisor.getState(DeUnitSupervisor.Module.DE_PERCEIVE)
+                == DeUnitSupervisor.State.RUNNING;
+
         supervisor.start(DeUnitSupervisor.Module.DE_COMM);
         supervisor.start(DeUnitSupervisor.Module.DE_MAVLINK);
 
@@ -209,6 +212,10 @@ public final class NativeUnitController {
         }
         if (mavWasUp && changed.contains(DeConfigGenerator.MAVLINK)) {
             bounceModule(supervisor, DeUnitSupervisor.Module.DE_MAVLINK);
+        }
+        // DE-0256: de_perceive reads its config at start too.
+        if (perceiveWasUp && changed.contains(DeConfigGenerator.PERCEIVE)) {
+            bounceModule(supervisor, DeUnitSupervisor.Module.DE_PERCEIVE);
         }
 
         // AN-0197: the frame bus comes up with the unit - it is the
