@@ -22,3 +22,6 @@ chronological, commit-referenced summary, see [`../CHANGELOG.md`](../CHANGELOG.m
   SITL testing.
 - [Perceive On Phone](Perceive-On-Phone.md) — `de_perceive` (ONNX) as a native app module:
   measured frame-bus FPS and capture→6546 latency on the reference phone (AN-0201).
+- [Precision Landing On Phone](Precision-Landing-On-Phone.md) — `de_precland` → `de_mavlink`
+  → `LANDING_TARGET` into SITL, gate-open vs gate-disabled proof, and measured
+  capture→LANDING_TARGET latency on the reference phone (AN-0209).
