@@ -41,6 +41,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * App-owned camera capturer: a VideoCapturer fed by the Camera2 API, and the
@@ -94,6 +98,15 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     private static final int CAMERA_IN_USE_RETRY_MS = 300;
     private static final int CAMERA_IN_USE_RETRY_MAX = 10;
     private static final int BUS_RESUME_DELAY_MS = 500;
+    // Bounded wait for the bus's device close in yieldForStream: a
+    // same-uid open while the bus still holds the camera evicts its
+    // session instead of failing CAMERA_IN_USE (AN-0219).
+    private static final int BUS_YIELD_WAIT_MS = 1500;
+    // Stream sessions that hold or are opening the camera (claimed in
+    // openCameraSession, released in stopInternal). The bus never opens
+    // while a claim exists - the stream's stopInternal schedules the
+    // resume instead (AN-0219).
+    private static final AtomicInteger sStreamClaims = new AtomicInteger();
 
     private final Context context;
     private final CameraManager cameraManager;
@@ -143,6 +156,12 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     private boolean yieldedForStream;
     private volatile int yieldGeneration;
     private int openInUseRetries;
+    // Latches stream capturers wait on while this bus capturer releases
+    // the device - counted down by onClosed, or at once when no device
+    // was held.
+    private final List<CountDownLatch> yieldLatches = new CopyOnWriteArrayList<>();
+    // Camera thread only: this capturer's slot in sStreamClaims.
+    private boolean streamClaimed;
 
     // Camera switch state. Camera thread only.
     private List<String> cameraIds = Collections.emptyList();
@@ -1076,6 +1095,17 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         openInUseRetries = 0;
         if (busOnly) {
             sBusOnlyInstance = this;
+            if (sStreamClaims.get() > 0) {
+                // A stream session holds or wants the camera - the bus
+                // stays yielded instead of competing for the device; the
+                // stream's stopInternal() schedules its resume (AN-0219).
+                sessionOpening = false;
+                yieldedForStream = true;
+                Logging.d(TAG, "frame bus open skipped - a stream session holds the camera.");
+                return;
+            }
+        } else {
+            claimStream();
         }
 
         cameraId = resolveCameraId();
@@ -1161,8 +1191,11 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         Logging.d(TAG, "Opening camera " + cameraId);
         if (!busOnly) {
             // One shared camera (D5): a running headless bus capturer
-            // yields so the stream session can open; the CAMERA_IN_USE
-            // retry below covers the close latency.
+            // yields so the stream session can open. yieldForStream()
+            // waits for its device close first - a same-uid open while
+            // it still holds the camera evicts its session instead of
+            // failing CAMERA_IN_USE (AN-0219). The retry below covers
+            // any residue.
             final AndruavCameraCapturer busOwner = sBusOnlyInstance;
             if (busOwner != null && busOwner != this && busOwner.isSessionActive()) {
                 busOwner.yieldForStream();
@@ -1210,20 +1243,59 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     }
 
     /**
+     * Stream-side claim on the one shared camera (AN-0219): held from a
+     * session's open until stopInternal, so the headless bus never opens
+     * (or resumes) into a live or starting stream session.
+     */
+    private void claimStream() {
+        if (!streamClaimed) {
+            streamClaimed = true;
+            sStreamClaims.incrementAndGet();
+        }
+    }
+
+    private void releaseStream() {
+        if (streamClaimed) {
+            streamClaimed = false;
+            sStreamClaims.decrementAndGet();
+        }
+    }
+
+    /**
      * Bus-only capturer: a WebRTC session wants the camera - stop our
      * session and remember to resume it once the stream lets go
      * ({@link #scheduleResume}). The frame bus itself keeps running;
      * the stream's second output feeds it in the meantime.
+     *
+     * Called on the stream capturer's camera thread; blocks until the
+     * bus's device close is confirmed by onClosed (bounded by
+     * BUS_YIELD_WAIT_MS) so the stream's openCamera() cannot evict the
+     * bus session (AN-0219).
      */
     private void yieldForStream() {
+        final CountDownLatch done = new CountDownLatch(1);
+        yieldLatches.add(done);
         runOnCameraThread(() -> {
             ++yieldGeneration;
             yieldedForStream = true;
-            if (sessionRunning || sessionOpening) {
+            final boolean deviceHeld = cameraDevice != null;
+            if (sessionRunning || sessionOpening || deviceHeld) {
                 Logging.d(TAG, "frame bus yields the camera to a stream session.");
                 stopInternal();
             }
+            if (!deviceHeld) {
+                // No device was held: no onClosed comes for this yield.
+                yieldLatches.remove(done);
+                done.countDown();
+            }
         });
+        try {
+            if (!done.await(BUS_YIELD_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                Logging.w(TAG, "frame bus yield did not settle - opening anyway.");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** Called on the streaming capturer's stop: re-open the bus camera. */
@@ -1237,7 +1309,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
                 return;   // a newer yield superseded this resume
             }
             if (DualStreamPolicy.shouldResumeBus(yieldedForStream, wantsCapture,
-                    sessionRunning, sessionOpening)) {
+                    sessionRunning, sessionOpening, sStreamClaims.get())) {
                 yieldedForStream = false;
                 Logging.d(TAG, "frame bus resumes the camera.");
                 openCameraSession(requestedWidth, requestedHeight, requestedFps);
@@ -1329,6 +1401,12 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         @Override
         public void onClosed(final CameraDevice camera) {
             checkIsOnCameraThread();
+            // The device is fully released - wake any stream capturer
+            // waiting in yieldForStream() before opening the camera.
+            for (final CountDownLatch latch : yieldLatches) {
+                latch.countDown();
+            }
+            yieldLatches.clear();
             if (openGeneration <= staleCameraOpenGeneration) {
                 // A superseded open's device closing must not fire the
                 // listener during the cameraDevice==null window.
@@ -1734,6 +1812,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         if (!busOnly) {
             // A streaming session let the camera go - the bus-only
             // capturer that yielded for it may resume now.
+            releaseStream();
             final AndruavCameraCapturer busOwner = sBusOnlyInstance;
             if (busOwner != null && busOwner != this) {
                 busOwner.scheduleResume();

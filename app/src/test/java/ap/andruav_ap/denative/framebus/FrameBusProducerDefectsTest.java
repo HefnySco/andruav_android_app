@@ -35,9 +35,9 @@ public class FrameBusProducerDefectsTest {
         assertTrue(DualStreamPolicy.resumeAfterDisconnect(true, true));
         assertFalse(DualStreamPolicy.resumeAfterDisconnect(false, true));
         assertFalse(DualStreamPolicy.resumeAfterDisconnect(true, false));
-        assertTrue(DualStreamPolicy.shouldResumeBus(true, true, false, false));
-        assertFalse(DualStreamPolicy.shouldResumeBus(true, true, true, false));
-        assertFalse(DualStreamPolicy.shouldResumeBus(false, true, false, false));
+        assertTrue(DualStreamPolicy.shouldResumeBus(true, true, false, false, 0));
+        assertFalse(DualStreamPolicy.shouldResumeBus(true, true, true, false, 0));
+        assertFalse(DualStreamPolicy.shouldResumeBus(false, true, false, false, 0));
     }
 
     @Test

@@ -47,12 +47,16 @@ public final class DualStreamPolicy {
     /**
      * True when the headless bus capturer may reopen the camera: it had
      * yielded (to a stream or because the device was taken), still wants
-     * capture, and has no session now.
+     * capture, has no session now, and no stream session holds or is
+     * opening the camera. The streamClaims check is what stops the bus's
+     * delayed resume from evicting a live stream session (AN-0219).
      */
     public static boolean shouldResumeBus(final boolean yielded, final boolean wantsCapture,
                                           final boolean sessionRunning,
-                                          final boolean sessionOpening) {
-        return yielded && wantsCapture && !sessionRunning && !sessionOpening;
+                                          final boolean sessionOpening,
+                                          final int streamClaims) {
+        return yielded && wantsCapture && !sessionRunning && !sessionOpening
+                && streamClaims <= 0;
     }
 
     /**
