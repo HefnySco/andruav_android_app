@@ -47,6 +47,18 @@
         // no de_camera module exists on the phone - overlay drawing stays off
         "de_camera_draw": false //optional default: false
     },
+
+    // Thermal governor (AN-0202): reads AThermal (NDK, API 30+); the app
+    // also keeps thermal_feed.json updated as the fallback source. At
+    // MODERATE and above frame_stride rises in steps, at CRITICAL
+    // detection pauses, and each step fires perceive_<cam_id>.degraded.
+    // optional, defaults as shown; "sim"/"sim_level" inject levels for
+    // bench verification without real heat
+    "thermal": {
+        "enabled": true,
+        "poll_ms": 5000,
+        "cooldown_samples": 3
+    },
     
     // AI-MODEL
     "model_path": "yolo11n.onnx",
