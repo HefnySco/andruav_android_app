@@ -35,6 +35,7 @@ public final class DeConfigGenerator {
     public static final String MAVLINK = "de_mavlink";
     public static final String PERCEIVE = "de_perceive";
     public static final String PRECLAND = "de_precland";
+    public static final String TRACKER = "de_tracker";
 
     /** Preference keys that seed the comm-loss failsafe (DE-0027/AN-0074). */
     public static final String PREF_FAILSAFE_ON_COMM_LOST = "pref_failsafe_on_comm_lost";
@@ -91,6 +92,15 @@ public final class DeConfigGenerator {
      * producer path is only known on the phone.
      */
     static String preclandConfigText(final String templateJson, final String socketPath) {
+        return seedFrameBusSocket(templateJson, socketPath);
+    }
+
+    /**
+     * AN-0204: the de_tracker config text - same seeding as de_perceive:
+     * the stock template carries an empty frame_bus_socket and the
+     * producer path is only known on the phone.
+     */
+    static String trackerConfigText(final String templateJson, final String socketPath) {
         return seedFrameBusSocket(templateJson, socketPath);
     }
 
@@ -374,11 +384,16 @@ public final class DeConfigGenerator {
             final boolean precland = writePrivate(
                     new File(moduleDir(context, PRECLAND), PRECLAND + ".config.module.json"),
                     preclandConfigText(asset(context, PRECLAND), busSocketPath));
+            // de_tracker (AN-0204): same frame-bus socket seeding.
+            final boolean tracker = writePrivate(
+                    new File(moduleDir(context, TRACKER), TRACKER + ".config.module.json"),
+                    trackerConfigText(asset(context, TRACKER), busSocketPath));
             Log.i(TAG, "regenerate: comm=" + comm + "(args=" + commArgs + ")"
                     + " mav=" + mav + "(file=" + mavConfigWritten
                     + " args=" + mavArgs + " ntripOnly=" + ntripOnly + ")"
                     + " perceive=" + perceive
-                    + " precland=" + precland);
+                    + " precland=" + precland
+                    + " tracker=" + tracker);
             if (comm) {
                 changed.add(COMM);
             }
@@ -398,6 +413,9 @@ public final class DeConfigGenerator {
             }
             if (precland) {
                 changed.add(PRECLAND);
+            }
+            if (tracker) {
+                changed.add(TRACKER);
             }
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "config generation failed", e);

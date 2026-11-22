@@ -1,0 +1,69 @@
+{
+    // A name and GUID for this module
+    "module_id": "VIS_TRK_PRO",
+
+    "s2s_udp_target_ip": "127.0.0.1",
+    "s2s_udp_target_port": "60000",
+    "s2s_udp_listening_ip": "127.0.0.1",
+    "s2s_udp_listening_port": "61006",
+    "s2s_udp_packet_size": "8192",
+
+    // Frame-bus producer socket (AN-0204, DISC-05 D2): the Android
+    // v4l2loopback replacement. The app regenerates this file with the
+    // real path before the module starts (DeConfigGenerator); an empty
+    // value means the service was started without the generated config.
+    "frame_bus_socket": "",
+
+    "camera": {
+        // no source_video_device / output_video_device on Android -
+        // frames come from the frame bus, there is no V4L2 pipeline
+        // and the tracked frame stays in-process.
+        // the phone camera the bus feeds from; scopes the capability
+        // namespace to visual_tracker_back
+        "cam_id"               : "back",
+        // seeds the normalized-coordinate math before the first bus
+        // frame arrives (the real frame size wins after that)
+        "desired_input_width"  : 640,
+        "desired_input_height" : 480
+    },
+    /*
+    enum ENUM_TRACKER_TYPE
+    {
+        TRACKER_BOOSTING    = 0,
+        TRACKER_MIL         = 1,
+        TRACKER_KCF         = 2,
+        TRACKER_TLD         = 3,
+        TRACKER_MEDIANFLOW  = 4,
+        TRACKER_GOTURN      = 5,
+        TRACKER_MOSSE       = 6,
+        TRACKER_CSRT        = 7,
+    };
+    */
+    "tracking": {
+        // KCF is the phone default (DISC-05 D6) - CSRT is too slow on
+        // the reference phone at 640x480
+        "tracker_algorithm_index": 2,
+        "camera_orientation": 0, // 0b0000 bit:0 horizontal/vertical, bits1,2: rotation (0,90,180,270)
+        "camera_flipped": false,
+        // 0 none, 1 front, 2 back, 3 down, 4 up - the back camera is the
+        // frame-bus source on the phone
+        "tracking_camera_direction": 2,
+        "crosshair": false,
+        // no de_camera module on the phone - overlay drawing stays off
+        "de_camera_draw": false,
+        // max frame-area fraction a tracked box may cover before the track
+        // input is downscaled (bounds the CSRT/KCF working set); 0 = off
+        "max_template_fraction": 0.25
+    },
+    "advanced_tracking": {
+        "frames_to_skip_between_messages": 2,
+        "frame_to_skip_between_track_process": 2,
+        "ema_alpha_base": 0.3,
+        "lock_class_reacquire_frames": 15,      // lock {class}: observation frames a locked track may be absent before another track of the class is taken
+        "lock_reseed_cooldown_frames": 10,      // observation frames between re-seeds while the pixel tracker is not tracking
+        "ai_assisted_recovery_enabled": true,   // Enable AI-assisted recovery
+        "ai_priority": true,                    // re-seed the pixel tracker on the locked track when it drifts away from it
+        "ai_priority_distance_threshold": 0.3,  // Distance threshold for "out of square" (fraction of image diagonal)
+        "tracker_lost_timeout_ms": 10000        // Timeout for manual intervention (when AI disabled)
+    }
+}

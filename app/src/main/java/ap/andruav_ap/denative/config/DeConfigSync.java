@@ -92,6 +92,8 @@ public final class DeConfigSync implements SharedPreferences.OnSharedPreferenceC
             m = DeUnitSupervisor.Module.DE_PERCEIVE;
         } else if (DeConfigGenerator.PRECLAND.equals(module)) {
             m = DeUnitSupervisor.Module.DE_PRECLAND;
+        } else if (DeConfigGenerator.TRACKER.equals(module)) {
+            m = DeUnitSupervisor.Module.DE_TRACKER;
         } else {
             m = DeUnitSupervisor.Module.DE_MAVLINK;
         }

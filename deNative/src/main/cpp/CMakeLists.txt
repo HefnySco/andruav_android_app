@@ -67,3 +67,7 @@ add_subdirectory(${DE_EXTERNAL_DIR}/droneengage_yolo_ai_generic build_de_perceiv
 # AN-0207: de_precland (AprilTag precision landing) — same frame-bus
 # input instead of V4L2; hosts as libde_precland.so in :de_precland.
 add_subdirectory(${DE_EXTERNAL_DIR}/droneengage_precision_landing build_de_precland)
+
+# AN-0204: de_tracker (OpenCV object tracker) — same frame-bus input
+# instead of V4L2; hosts as libde_tracker.so in :de_tracker.
+add_subdirectory(${DE_EXTERNAL_DIR}/droneengage_visual_tracker build_de_tracker)

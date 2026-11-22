@@ -184,8 +184,8 @@ public final class NativeUnitController {
             if (module == DeUnitSupervisor.Module.DE_MAVLINK) {
                 return DeConfigGenerator.mavlinkArgs();
             }
-            // de_perceive and de_precland take no extra argv - their
-            // config files carry everything (the frame-bus socket is
+            // de_perceive, de_precland and de_tracker take no extra argv -
+            // their config files carry everything (the frame-bus socket is
             // generated into them). In particular de_precland must NOT
             // see de_mavlink's FC-link args.
             return null;
@@ -226,6 +226,9 @@ public final class NativeUnitController {
             // AN-0207: de_precland is the second bus consumer - same
             // start condition as de_perceive.
             supervisor.start(DeUnitSupervisor.Module.DE_PRECLAND);
+            // AN-0204: de_tracker is the third bus consumer - same
+            // start condition as de_perceive.
+            supervisor.start(DeUnitSupervisor.Module.DE_TRACKER);
         }
 
         // B2: the app-side databus module (capability surface) joins the unit.
@@ -308,12 +311,13 @@ public final class NativeUnitController {
         DeConfigSync.stop(app);
         app.startService(new Intent(app, DeAndroidModuleService.class)
                 .setAction(DeAndroidModuleService.ACTION_STOP));
-        // de_perceive and de_precland stop before their frame source
-        // goes away.
+        // de_perceive, de_precland and de_tracker stop before their
+        // frame source goes away.
         final DeUnitSupervisor supervisor = DeUnitSupervisor.get();
         supervisor.init(app);
         supervisor.stop(DeUnitSupervisor.Module.DE_PERCEIVE);
         supervisor.stop(DeUnitSupervisor.Module.DE_PRECLAND);
+        supervisor.stop(DeUnitSupervisor.Module.DE_TRACKER);
         FrameBusCamera.stop();
         supervisor.stop(DeUnitSupervisor.Module.DE_COMM);
         supervisor.stop(DeUnitSupervisor.Module.DE_MAVLINK);
@@ -388,7 +392,8 @@ public final class NativeUnitController {
         return "native unit · de_comm " + supervisor.getState(DeUnitSupervisor.Module.DE_COMM)
                 + " · de_mavlink " + supervisor.getState(DeUnitSupervisor.Module.DE_MAVLINK)
                 + " · de_perceive " + supervisor.getState(DeUnitSupervisor.Module.DE_PERCEIVE)
-                + " · de_precland " + supervisor.getState(DeUnitSupervisor.Module.DE_PRECLAND);
+                + " · de_precland " + supervisor.getState(DeUnitSupervisor.Module.DE_PRECLAND)
+                + " · de_tracker " + supervisor.getState(DeUnitSupervisor.Module.DE_TRACKER);
     }
 
     /**
