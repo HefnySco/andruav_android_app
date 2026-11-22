@@ -7,7 +7,9 @@
 #   droneengage_communication_pro = A3/DE-0012 + DE-0017 compat fixes (de_comm)
 #   droneengage_mavlink           = A4/MV-0019 (de_mavlink)
 #   droneengage_yolo_ai_generic   = AN-0200 (de_perceive, onnx + frame bus)
+#   droneengage_precision_landing = AN-0207 (de_precland, frame bus input)
 droneengage_communication_pro git@github.com:HefnySco/prv_drone_engage_communication.git 9a58949e8f5fa8f98cf04168ba8a8bc75a07b4b9
 droneengage_mavlink git@github.com:HefnySco/prv_droneengage_mavlink.git 7829641e4094317b25ed6de5b94f9f9b54ec450b
 droneengage_yolo_ai_generic git@github.com:HefnySco/de_yolo_ai_generic.git 0dc654f587b9f8bf5f986fab24828783c278633f
+droneengage_precision_landing git@github.com:HefnySco/prv_droneengage_precision_landing.git 0362d904bfe5164afd2e39bd0bcf8dcd37154d32
 de_common git@github.com:HefnySco/droneengage_common.git

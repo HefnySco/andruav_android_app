@@ -1,0 +1,73 @@
+{
+    // A name and GUID for this module
+    "module_id": "PRECLAND1",
+
+    "s2s_udp_target_ip": "127.0.0.1",
+    "s2s_udp_target_port": "60000",
+    "s2s_udp_listening_ip": "127.0.0.1",
+    "s2s_udp_listening_port": "61005",
+    "s2s_udp_packet_size": "8192",
+    "use_unix_socket": false,
+
+    // Frame-bus producer socket (AN-0207, DISC-05 D2): the Android
+    // v4l2loopback replacement. The app regenerates this file with the
+    // real path before the module starts (DeConfigGenerator); an empty
+    // value means the service was started without the generated config.
+    "frame_bus_socket": "",
+
+    "camera": {
+        // Specific Module Parameters
+        // no source_video_device / output_video_device on Android -
+        // frames come from the frame bus, there is no V4L2 pipeline
+        "width"                             : 640,
+        "height"                            : 480,
+        "fps"                               : 30,
+        // the phone camera the bus feeds from; this is the camera
+        // registry key the GCS CALIBRATE flow writes for
+        "cam_id"                            : "cam0",
+        // per-unit camera registry, written by calibration - never
+        // committed, lives in the module work directory
+        "calibration_file"                  : "camera_registry.json"
+    },
+
+    "target": {
+        "layout_json"        : "landing-target.json",
+        "opencv_dictionary"  : "DICT_APRILTAG_36h11",
+        "target_num"         : 0
+    },
+
+    "detection": {
+        "enabled"                          : false,
+        "send_hz"                          : 10,
+        "frames_to_skip_between_process"   : 0,
+        "min_tags"                         : 1,
+        "overlay_axis_length_m"            : 0.02,
+        // no de_camera module on the phone - overlay drawing stays off
+        "de_camera_draw"                   : false
+    },
+
+    // precision_landing.* event surface: facts (locked/lost/stabilized/
+    // degraded/faulted/enabled/disabled/target_changed) and command events
+    "events": {
+        "enabled"         : true,   // facts + commands; false = zero Sync_EventFire traffic both ways
+        "commands"        : true,   // accept precision_landing.enable/disable/set_target command events
+        "stabilized_s"    : 2.0,    // a lock must hold this long before precision_landing.stabilized fires
+        "min_interval_ms" : 2000    // rate limit for precision_landing.degraded
+    },
+
+    "stability": {
+        "max_reproj_rmse_px" : 8.0,   // reject pose when reprojection RMSE exceeds threshold
+        "ema_alpha"          : 0.4,   // EMA smoothing factor in [0,1], higher = more responsive
+        "stale_timeout_ms"   : 1000   // reset tracking state when target unseen beyond timeout
+    },
+
+    "calibration": {
+        "timeout_s"   : 120,    // T1: deadline for the capture phase (seconds)
+        "max_rms_px"  : 1.0     // T2: reject calibration if RMS exceeds this (pixels)
+    },
+
+    "mount": {
+        "mount_rpy_deg"       : [0.0, 0.0, 0.0],
+        "camera_orientation"  : 0        // matches de_tracker semantics (0:0,1:90,2:180,3:270)
+    }
+}

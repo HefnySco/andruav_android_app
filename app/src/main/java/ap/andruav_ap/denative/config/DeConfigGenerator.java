@@ -34,6 +34,7 @@ public final class DeConfigGenerator {
     public static final String COMM = "de_comm";
     public static final String MAVLINK = "de_mavlink";
     public static final String PERCEIVE = "de_perceive";
+    public static final String PRECLAND = "de_precland";
 
     /** Preference keys that seed the comm-loss failsafe (DE-0027/AN-0074). */
     public static final String PREF_FAILSAFE_ON_COMM_LOST = "pref_failsafe_on_comm_lost";
@@ -81,6 +82,20 @@ public final class DeConfigGenerator {
      * template cannot carry it. Pure, so the unit tests can drive it.
      */
     static String perceiveConfigText(final String templateJson, final String socketPath) {
+        return seedFrameBusSocket(templateJson, socketPath);
+    }
+
+    /**
+     * AN-0207: the de_precland config text - same seeding as de_perceive:
+     * the stock template carries an empty frame_bus_socket and the
+     * producer path is only known on the phone.
+     */
+    static String preclandConfigText(final String templateJson, final String socketPath) {
+        return seedFrameBusSocket(templateJson, socketPath);
+    }
+
+    /** Seeds the top-level "frame_bus_socket" key in a module template. */
+    private static String seedFrameBusSocket(final String templateJson, final String socketPath) {
         final String safePath = (socketPath == null) ? ""
                 : socketPath.replace("\"", "");
         return templateJson.replaceAll("(\"frame_bus_socket\"\\s*:\\s*)\"[^\"]*\"",
@@ -350,14 +365,20 @@ public final class DeConfigGenerator {
             // de_perceive (AN-0200): stock template + the frame-bus socket
             // the producer actually uses (the framebus override config can
             // move it off the default filesDir path).
+            final String busSocketPath =
+                    ap.andruav_ap.denative.framebus.FrameBusConfig.load(context).socketPath;
             final boolean perceive = writePrivate(
                     new File(moduleDir(context, PERCEIVE), PERCEIVE + ".config.module.json"),
-                    perceiveConfigText(asset(context, PERCEIVE),
-                            ap.andruav_ap.denative.framebus.FrameBusConfig.load(context).socketPath));
+                    perceiveConfigText(asset(context, PERCEIVE), busSocketPath));
+            // de_precland (AN-0207): same frame-bus socket seeding.
+            final boolean precland = writePrivate(
+                    new File(moduleDir(context, PRECLAND), PRECLAND + ".config.module.json"),
+                    preclandConfigText(asset(context, PRECLAND), busSocketPath));
             Log.i(TAG, "regenerate: comm=" + comm + "(args=" + commArgs + ")"
                     + " mav=" + mav + "(file=" + mavConfigWritten
                     + " args=" + mavArgs + " ntripOnly=" + ntripOnly + ")"
-                    + " perceive=" + perceive);
+                    + " perceive=" + perceive
+                    + " precland=" + precland);
             if (comm) {
                 changed.add(COMM);
             }
@@ -374,6 +395,9 @@ public final class DeConfigGenerator {
             }
             if (perceive) {
                 changed.add(PERCEIVE);
+            }
+            if (precland) {
+                changed.add(PRECLAND);
             }
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "config generation failed", e);

@@ -22,7 +22,7 @@ import java.util.EnumMap;
  */
 public class DeUnitSupervisor {
 
-    public enum Module {DE_COMM, DE_MAVLINK, DE_PERCEIVE}
+    public enum Module {DE_COMM, DE_MAVLINK, DE_PERCEIVE, DE_PRECLAND}
 
     public enum State {RUNNING, STOPPED, RESTARTING}
 
@@ -149,6 +149,8 @@ public class DeUnitSupervisor {
                 return "de_mavlink";
             case DE_PERCEIVE:
                 return "de_perceive";
+            case DE_PRECLAND:
+                return "de_precland";
             default:
                 return "de_unknown";
         }
@@ -162,6 +164,8 @@ public class DeUnitSupervisor {
                 return DeMavlinkService.class;
             case DE_PERCEIVE:
                 return DePerceiveService.class;
+            case DE_PRECLAND:
+                return DePreclandService.class;
             default:
                 return DeCommService.class;
         }

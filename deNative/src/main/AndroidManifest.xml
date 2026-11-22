@@ -34,6 +34,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs the DroneEngage de_perceive AI module in its own process on the device." />
         </service>
+        <service
+            android:name=".DePreclandService"
+            android:process=":de_precland"
+            android:exported="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs the DroneEngage de_precland precision-landing module in its own process on the device." />
+        </service>
         <activity
             android:name=".DeNativeDebugActivity"
             android:exported="true" />

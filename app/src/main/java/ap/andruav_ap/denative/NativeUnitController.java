@@ -184,8 +184,10 @@ public final class NativeUnitController {
             if (module == DeUnitSupervisor.Module.DE_MAVLINK) {
                 return DeConfigGenerator.mavlinkArgs();
             }
-            // de_perceive takes no extra argv - its config file carries
-            // everything (the frame-bus socket is generated into it).
+            // de_perceive and de_precland take no extra argv - their
+            // config files carry everything (the frame-bus socket is
+            // generated into them). In particular de_precland must NOT
+            // see de_mavlink's FC-link args.
             return null;
         });
 
@@ -221,6 +223,9 @@ public final class NativeUnitController {
         // process never starts at all.
         if (ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled) {
             supervisor.start(DeUnitSupervisor.Module.DE_PERCEIVE);
+            // AN-0207: de_precland is the second bus consumer - same
+            // start condition as de_perceive.
+            supervisor.start(DeUnitSupervisor.Module.DE_PRECLAND);
         }
 
         // B2: the app-side databus module (capability surface) joins the unit.
@@ -303,10 +308,12 @@ public final class NativeUnitController {
         DeConfigSync.stop(app);
         app.startService(new Intent(app, DeAndroidModuleService.class)
                 .setAction(DeAndroidModuleService.ACTION_STOP));
-        // de_perceive stops before its frame source goes away.
+        // de_perceive and de_precland stop before their frame source
+        // goes away.
         final DeUnitSupervisor supervisor = DeUnitSupervisor.get();
         supervisor.init(app);
         supervisor.stop(DeUnitSupervisor.Module.DE_PERCEIVE);
+        supervisor.stop(DeUnitSupervisor.Module.DE_PRECLAND);
         FrameBusCamera.stop();
         supervisor.stop(DeUnitSupervisor.Module.DE_COMM);
         supervisor.stop(DeUnitSupervisor.Module.DE_MAVLINK);
@@ -380,7 +387,8 @@ public final class NativeUnitController {
         final DeUnitSupervisor supervisor = DeUnitSupervisor.get();
         return "native unit · de_comm " + supervisor.getState(DeUnitSupervisor.Module.DE_COMM)
                 + " · de_mavlink " + supervisor.getState(DeUnitSupervisor.Module.DE_MAVLINK)
-                + " · de_perceive " + supervisor.getState(DeUnitSupervisor.Module.DE_PERCEIVE);
+                + " · de_perceive " + supervisor.getState(DeUnitSupervisor.Module.DE_PERCEIVE)
+                + " · de_precland " + supervisor.getState(DeUnitSupervisor.Module.DE_PRECLAND);
     }
 
     /**
