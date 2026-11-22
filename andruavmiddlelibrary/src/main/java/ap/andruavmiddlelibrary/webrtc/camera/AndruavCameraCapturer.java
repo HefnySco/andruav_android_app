@@ -13,12 +13,15 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.util.Range;
 import android.view.Surface;
 import android.view.WindowManager;
@@ -126,6 +129,8 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     private int cameraProfile = CameraProfile.DEFAULT;
     // AF trigger CANCEL goes out in one capture only (AN-0214).
     private boolean busAfCancelPending;
+    // A lock-focus profile acquires focus before it locks (AN-0220).
+    private final FocusLockSequencer focusLock = new FocusLockSequencer();
     // The bus stream fell back to single YUV for this session only (AN-0214).
     private boolean sessionYuvFallback;
 
@@ -631,7 +636,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             return;
         }
         cameraProfile = profile;
-        busAfCancelPending = false;
+        resetFocusLock();
         Logging.d(TAG, "camera profile " + profile + " requested");
         if (!sessionRunning || captureRequestBuilder == null) {
             return;   // applies when the next session is configured
@@ -675,6 +680,113 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         }
     }
 
+    /** Drops the acquire/lock state - a new profile or session re-runs it. */
+    private void resetFocusLock() {
+        focusLock.reset();
+        busAfCancelPending = false;
+        cameraThreadHandler.removeCallbacks(focusLockTimeoutRunnable);
+    }
+
+    /** CONTROL_AF_AVAILABLE_MODES holds `wanted` (null-safe). */
+    private boolean afModeAvailable(final int wanted) {
+        final int[] afModes = cameraCharacteristics.get(
+                CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        if (afModes == null) {
+            return false;
+        }
+        for (final int mode : afModes) {
+            if (mode == wanted) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Camera-thread deadline the sequencer armed via armFocusLockTimeout(). */
+    private final Runnable focusLockTimeoutRunnable = new Runnable() {
+        @Override
+        public void run() {
+            checkIsOnCameraThread();
+            runFocusLockAction(focusLock.onTimeout());
+        }
+    };
+
+    /** Posts the sequencer's next deadline on the camera thread, if any. */
+    private void armFocusLockTimeout() {
+        cameraThreadHandler.removeCallbacks(focusLockTimeoutRunnable);
+        final long delay = focusLock.timeoutInMs(SystemClock.uptimeMillis());
+        if (delay >= 0) {
+            cameraThreadHandler.postDelayed(focusLockTimeoutRunnable, delay);
+        }
+    }
+
+    /** Runs what the sequencer decided: freeze the lens or force a scan. */
+    private void runFocusLockAction(final int action) {
+        if (action == FocusLockSequencer.ACTION_LOCK) {
+            lockFocusNow();
+        } else if (action == FocusLockSequencer.ACTION_TRIGGER) {
+            if (sendAfTriggerStartOnce()) {
+                armFocusLockTimeout();
+            } else {
+                runFocusLockAction(focusLock.onTriggerFailed());
+            }
+        }
+    }
+
+    /**
+     * Freeze the lens where it converged: AF_MODE_OFF + trigger IDLE on
+     * the repeating request (and on the bus split's one-shot builder),
+     * then the CANCEL that ends any scan still in flight (AN-0214).
+     */
+    private void lockFocusNow() {
+        Logging.d(TAG, "focus converged - locking the lens.");
+        if (captureRequestBuilder != null) {
+            captureRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                    CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
+            captureRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE,
+                    CameraMetadata.CONTROL_AF_MODE_OFF);
+        }
+        if (busRequestBuilder != null) {
+            busRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                    CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
+            busRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE,
+                    CameraMetadata.CONTROL_AF_MODE_OFF);
+        }
+        if (sessionRunning) {
+            updateRepeatingRequest();
+        }
+        busAfCancelPending = true;
+        sendAfCancelOnce();
+    }
+
+    /**
+     * Forced convergence (AN-0220): one capture in AF_MODE_AUTO with
+     * AF_TRIGGER_START - the scan it runs ends in FOCUSED_LOCKED or
+     * NOT_FOCUSED_LOCKED, and the sequencer locks on either. False when
+     * the camera cannot take it (no AUTO mode, no session).
+     */
+    private boolean sendAfTriggerStartOnce() {
+        if (captureSession == null || cameraDevice == null || surface == null
+                || !afModeAvailable(CameraMetadata.CONTROL_AF_MODE_AUTO)) {
+            return false;
+        }
+        try {
+            final CaptureRequest.Builder once =
+                    cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            once.addTarget(surface);
+            once.set(CaptureRequest.CONTROL_AF_MODE,
+                    CameraMetadata.CONTROL_AF_MODE_AUTO);
+            once.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                    CameraMetadata.CONTROL_AF_TRIGGER_START);
+            captureSession.capture(once.build(), captureCallback, cameraThreadHandler);
+            Logging.d(TAG, "AF trigger START sent in one capture.");
+            return true;
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            Logging.w(TAG, "AF trigger START one-shot failed: " + e);
+            return false;
+        }
+    }
+
     /**
      * Write the active {@link CameraProfile}'s overrides onto the capture
      * request builder. No-op for the default profile. Called after the
@@ -694,26 +806,25 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
                     CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
         }
         if (mods.lockFocus) {
-            final int[] afModes = cameraCharacteristics.get(
-                    CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
-            boolean offListed = false;
-            if (afModes != null) {
-                for (final int mode : afModes) {
-                    if (mode == CameraMetadata.CONTROL_AF_MODE_OFF) {
-                        offListed = true;
-                        break;
-                    }
+            if (afModeAvailable(CameraMetadata.CONTROL_AF_MODE_OFF)) {
+                if (focusLock.locked()) {
+                    // Converged already - rebuilt requests keep the frozen
+                    // lens. The AF trigger CANCEL is NOT set here: it must
+                    // not stay in the repeating request - sendAfCancelOnce()
+                    // sends it in a single capture.
+                    requestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                            CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
+                    requestBuilder.set(CaptureRequest.CONTROL_AF_MODE,
+                            CameraMetadata.CONTROL_AF_MODE_OFF);
+                } else {
+                    // AN-0220: acquire before the lock - an immediate
+                    // AF_MODE_OFF freezes wherever the hunt happened to be.
+                    // The auto mode chooseFocusMode() picked keeps running;
+                    // the sequencer freezes the lens once CONTROL_AF_STATE
+                    // reports a converged state.
+                    focusLock.engage(SystemClock.uptimeMillis());
+                    armFocusLockTimeout();
                 }
-            }
-            if (offListed) {
-                // Freeze the lens. The AF trigger CANCEL is NOT set here: it
-                // must not stay in the repeating request - sendAfCancelOnce()
-                // sends it in a single capture.
-                requestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER,
-                        CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
-                requestBuilder.set(CaptureRequest.CONTROL_AF_MODE,
-                        CameraMetadata.CONTROL_AF_MODE_OFF);
-                busAfCancelPending = true;
             } else {
                 Logging.w(TAG, "camera profile lock focus: AF_MODE_OFF is not available, "
                         + "focus stays automatic.");
@@ -941,6 +1052,10 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             }
             chooseStabilizationMode(builder);
             chooseFocusMode(builder);
+            // The bus feeds the detector: a locked profile must freeze
+            // these captures too, or a still with continuous AF resumes
+            // the hunt the stream just locked out of.
+            applyCameraProfile(builder);
             builder.addTarget(busImageReader.getSurface());
             return builder;
         } catch (CameraAccessException | IllegalStateException e) {
@@ -1403,6 +1518,16 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
                                     final CaptureFailure failure) {
             Logging.d(TAG, "Capture failed: " + failure);
         }
+
+        @Override
+        public void onCaptureCompleted(final CameraCaptureSession session,
+                                       final CaptureRequest request,
+                                       final TotalCaptureResult result) {
+            final Integer afState = result.get(CaptureResult.CONTROL_AF_STATE);
+            if (afState != null) {
+                runFocusLockAction(focusLock.onAfState(afState));
+            }
+        }
     };
 
     // Camera observer - monitors the framerate like the fork's
@@ -1576,6 +1701,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         busSplit = false;
         busRequestBuilder = null;
         cameraThreadHandler.removeCallbacks(busStillRunnable);
+        resetFocusLock();
         if (sActiveProfileTarget == this) {
             sActiveProfileTarget = null;
         }
