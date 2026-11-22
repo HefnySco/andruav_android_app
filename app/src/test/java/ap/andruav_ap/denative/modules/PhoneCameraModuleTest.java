@@ -206,4 +206,24 @@ public class PhoneCameraModuleTest {
         camera.onMessage(trackerMsg(1044, status(3)));          // STOPPED
         assertEquals(3, mLostCalls);
     }
+
+    @Test
+    public void overlayActionFeedsTheShapeStore() throws Exception {
+        ap.andruavmiddlelibrary.webrtc.camera.OverlayShapeStore.resetForTest();
+        try {
+            final PhoneCameraModule camera = trackedModule();
+            // a GCS-side frame (not "uv") must not reach the store
+            camera.onMessage(new JSONObject()
+                    .put("mt", 6539)
+                    .put("ms", new JSONObject().put("a", 0)
+                            .put("s", new JSONObject().put("id", 1).put("type", "rect"))));
+            assertTrue(ap.andruavmiddlelibrary.webrtc.camera.OverlayShapeStore.isEmpty());
+            // intermodule 6539 lands
+            camera.onMessage(trackerMsg(6539, new JSONObject().put("a", 0)
+                    .put("s", new JSONObject().put("id", 1).put("type", "rect"))));
+            assertFalse(ap.andruavmiddlelibrary.webrtc.camera.OverlayShapeStore.isEmpty());
+        } finally {
+            ap.andruavmiddlelibrary.webrtc.camera.OverlayShapeStore.resetForTest();
+        }
+    }
 }

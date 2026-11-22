@@ -129,6 +129,11 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     private Surface surface;
     private ImageReader imageReader;
     private byte[] nv21Data;
+    // DE-0276 overlay state (camera thread only): the GL composite path,
+    // and the Bitmap scratch the YUV path blends into nv21Data.
+    private OverlayGlComposer overlayComposer;
+    private android.graphics.Bitmap overlayBitmap;
+    private int[] overlayPixels;
     private CameraCaptureSession captureSession;
     private CaptureRequest.Builder captureRequestBuilder;
     private CameraCharacteristics cameraCharacteristics;
@@ -1670,8 +1675,25 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
                             (TextureBufferImpl) frame.getBuffer(),
                             cameraFrontFacing, -sensorOrientationDegrees),
                     getFrameOrientation(), frame.getTimestampNs());
-            capturerObserver.onFrameCaptured(modifiedFrame);
-            modifiedFrame.release();
+            // DE-0276: de_camera overlay - burn the shape store into the
+            // frames that reach the encoder (the frame bus keeps clean
+            // pixels; only this stream path is composited).
+            VideoFrame delivered = modifiedFrame;
+            if (!OverlayShapeStore.isEmpty()) {
+                if (overlayComposer == null) {
+                    overlayComposer = new OverlayGlComposer();
+                }
+                final VideoFrame overlaid =
+                        overlayComposer.compose(modifiedFrame, OverlayShapeStore.snapshot());
+                if (overlaid != null) {
+                    delivered = overlaid;
+                }
+            }
+            capturerObserver.onFrameCaptured(delivered);
+            delivered.release();
+            if (delivered != modifiedFrame) {
+                modifiedFrame.release();
+            }
         });
     }
 
@@ -1710,6 +1732,20 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
                 sink.writeFrame(nv21Data, width, height, busTimestampUsec(image));
             }
             if (capturerObserver != null) {
+                // DE-0276: the bus copy was already written above, so the
+                // overlay lands only on the stream frames.
+                if (!OverlayShapeStore.isEmpty()) {
+                    if (overlayBitmap == null || overlayBitmap.getWidth() != width
+                            || overlayBitmap.getHeight() != height) {
+                        overlayBitmap = android.graphics.Bitmap.createBitmap(
+                                width, height, android.graphics.Bitmap.Config.ARGB_8888);
+                        overlayPixels = new int[width * height];
+                    }
+                    overlayBitmap.eraseColor(0);
+                    OverlayCanvasRenderer.render(OverlayShapeStore.snapshot(), overlayBitmap);
+                    overlayBitmap.getPixels(overlayPixels, 0, width, 0, 0, width, height);
+                    Nv21OverlayBlender.blend(overlayPixels, nv21Data, width, height);
+                }
                 final VideoFrame frame = new VideoFrame(
                         new NV21Buffer(nv21Data, width, height, null),
                         getFrameOrientation(), image.getTimestamp());
@@ -1818,6 +1854,12 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             surface.release();
             surface = null;
         }
+        if (overlayComposer != null) {
+            overlayComposer.release();
+            overlayComposer = null;
+        }
+        overlayBitmap = null;
+        overlayPixels = null;
         if (cameraDevice != null) {
             cameraDevice.close();
             cameraDevice = null;

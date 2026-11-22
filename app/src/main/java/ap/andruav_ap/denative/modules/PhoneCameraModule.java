@@ -3,6 +3,10 @@ package ap.andruav_ap.denative.modules;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+import ap.andruavmiddlelibrary.webrtc.camera.OverlayShapeStore;
 import de.databus.Messages;
 
 /**
@@ -98,11 +102,17 @@ public final class PhoneCameraModule {
         return m_cameras.usable();
     }
 
-    /** The module subscribes to de_tracker's 1043/1044 lock stream (AN-0205). */
+    /**
+     * The module subscribes to de_tracker's 1043/1044 lock stream (AN-0205)
+     * and to 6539 CAMERA_OVERLAY_ACTION (DE-0276), the commands de_camera
+     * answers on Linux: the shapes feed OverlayShapeStore, which the stream
+     * capturer burns into the video the GCS receives.
+     */
     public static JSONArray messageFilter() {
         return new JSONArray()
                 .put(Messages.TYPE_AndruavMessage_TrackingTargetLocation)
-                .put(Messages.TYPE_AndruavMessage_TrackingTarget_STATUS);
+                .put(Messages.TYPE_AndruavMessage_TrackingTarget_STATUS)
+                .put(Messages.TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION);
     }
 
     /**
@@ -111,12 +121,18 @@ public final class PhoneCameraModule {
      * the local zoom.
      */
     public void onMessage(final JSONObject jMsg) {
-        if (m_tracker == null) return;
         if (!Messages.CMD_TYPE_INTERMODULE.equals(
                 jMsg.optString(Messages.INTERMODULE_ROUTING_TYPE))) return;
         final JSONObject ms = jMsg.optJSONObject(Messages.ANDRUAV_PROTOCOL_MESSAGE_CMD);
         if (ms == null) return;
         final int type = jMsg.optInt(Messages.ANDRUAV_PROTOCOL_MESSAGE_TYPE, -1);
+        if (type == Messages.TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION) {
+            // de_camera contract: target "t" is matched against this
+            // camera's names; empty draws on all cameras (one here).
+            OverlayShapeStore.applyMessage(ms);
+            return;
+        }
+        if (m_tracker == null) return;
         if (type == Messages.TYPE_AndruavMessage_TrackingTargetLocation) {
             // ms.trk marks a box bound to an AI track; a manual pixel lock
             // reports its box without trk, but the tracker only emits 1043
@@ -162,9 +178,28 @@ public final class PhoneCameraModule {
         if (changed || !text.equals(m_last_list)) {
             m_last_list = text;
             m_registrar.setCameraList(list);
+            // DE-0276: a 6539 target "t" is matched against every name the
+            // advertised cameras carry (ids, names, resource keys).
+            OverlayShapeStore.setIdentity(cameraNames(list));
             changed = true;
         }
         return changed;
+    }
+
+    /** Every string field of every camera entry counts as a target name. */
+    static Set<String> cameraNames(final JSONArray list) {
+        final Set<String> names = new LinkedHashSet<>();
+        for (int i = 0; i < list.length(); i++) {
+            final JSONObject entry = list.optJSONObject(i);
+            if (entry == null) continue;
+            final JSONArray keys = entry.names();
+            if (keys == null) continue;
+            for (int k = 0; k < keys.length(); k++) {
+                final String value = entry.optString(keys.optString(k), null);
+                if (value != null && !value.isEmpty()) names.add(value);
+            }
+        }
+        return names;
     }
 
     /** Entries de_comm can read; one missing a required key would throw there. */
