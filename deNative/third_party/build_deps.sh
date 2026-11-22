@@ -54,6 +54,8 @@ fetch_and_verify "Boost"   "$BOOST_ARCHIVE"   "$BOOST_URL"   "$BOOST_SHA256"
 fetch_and_verify "OpenCV"  "$OPENCV_ARCHIVE"  "$OPENCV_URL"  "$OPENCV_SHA256"
 fetch_and_verify "opencv_contrib" "$OPENCV_CONTRIB_ARCHIVE" "$OPENCV_CONTRIB_URL" "$OPENCV_CONTRIB_SHA256"
 fetch_and_verify "onnxruntime" "$ONNXRT_ARCHIVE" "$ONNXRT_URL" "$ONNXRT_SHA256"
+fetch_and_verify "litert"     "$LITERT_ARCHIVE" "$LITERT_URL" "$LITERT_SHA256"
+fetch_and_verify "litert-gpu" "$LITERT_GPU_ARCHIVE" "$LITERT_GPU_URL" "$LITERT_GPU_SHA256"
 
 extract_fresh "openssl" "$OPENSSL_ARCHIVE"
 extract_fresh "curl"    "$CURL_ARCHIVE"
@@ -71,6 +73,20 @@ extract_onnxruntime_aar() {
     unzip -q "$DOWNLOADS_DIR/$ONNXRT_ARCHIVE" -d "$dest_dir"
 }
 extract_onnxruntime_aar
+
+# AN-0203: LiteRT ships as two AARs: litert (jni/<abi>/libLiteRt.so) and
+# litert-gpu (jni/<abi>/libLiteRtClGlAccelerator.so, the OpenCL/OpenGL GPU
+# delegate plugin). The C API headers stay vendored inside
+# droneengage_yolo_ai_generic/src/perceive/backends/litert/include.
+extract_litert_aars() {
+    local dest_dir="$SRC_DIR/litert"
+    echo ">>> extracting litert AARs"
+    rm -rf "$dest_dir"
+    mkdir -p "$dest_dir/base" "$dest_dir/gpu"
+    unzip -q "$DOWNLOADS_DIR/$LITERT_ARCHIVE" -d "$dest_dir/base"
+    unzip -q "$DOWNLOADS_DIR/$LITERT_GPU_ARCHIVE" -d "$dest_dir/gpu"
+}
+extract_litert_aars
 
 build_openssl() {
     local abi="$1" out="$2"
@@ -181,6 +197,19 @@ install_onnxruntime() {
     cp -a "$aar_dir/headers/." "$out/include/"
 }
 
+# AN-0203: libLiteRt.so (runtime, dlopen'd by the backend; its DT_NEEDED
+# in de_perceive makes Gradle package it) + libLiteRtClGlAccelerator.so
+# (GPU plugin, dlopen'd by libLiteRt when the GPU accelerator is asked
+# for; --no-as-needed keeps its DT_NEEDED entry).
+install_litert() {
+    local abi="$1" out="$2"
+    local aar_dir="$SRC_DIR/litert"
+    echo ">>> LiteRT $LITERT_VER: $abi -> $out"
+    mkdir -p "$out/lib"
+    cp "$aar_dir/base/jni/$abi/libLiteRt.so" "$out/lib/"
+    cp "$aar_dir/gpu/jni/$abi/libLiteRtClGlAccelerator.so" "$out/lib/"
+}
+
 build_smoke() {
     local abi="$1" out="$2"
     local build_dir="$SMOKE_DIR/build-$abi"
@@ -202,6 +231,7 @@ for abi in $ABIS; do
     install_boost_headers "$abi" "$out"
     build_opencv "$abi" "$out"
     install_onnxruntime "$abi" "$out"
+    install_litert "$abi" "$out"
 done
 
 for abi in $ABIS; do
