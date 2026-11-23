@@ -115,6 +115,12 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     // claimed camera instead of evicting the live session (AN-0221).
     private static final Map<String, Integer> sStreamClaimedIds = new HashMap<>();
 
+    // Memory-pressure level (AN-0223), pushed by the app's device memory
+    // monitor through setMemoryPressure. Sessions consult it at open for
+    // the effective capture size and the bus second output; a level
+    // change reopens a running session degraded or restored.
+    private static volatile int sMemoryLevel = MemoryPressurePolicy.LEVEL_NORMAL;
+
     private final Context context;
     private final CameraManager cameraManager;
     private final Listener eventsListener;
@@ -131,6 +137,10 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     private int requestedWidth;
     private int requestedHeight;
     private int requestedFps;
+    // The effective request the running/last session was opened with -
+    // the requested size scaled by the memory-pressure level (AN-0223).
+    private int sessionWidth;
+    private int sessionHeight;
 
     // Camera-session state. Camera thread only.
     private CameraDevice cameraDevice;
@@ -666,6 +676,57 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         }
     }
 
+    /**
+     * Memory-pressure push (AN-0223): the app's device memory monitor
+     * calls this on a level change. Stored process-wide so new sessions
+     * open degraded already; each live capturer re-evaluates its own
+     * session on its camera thread.
+     */
+    public static void setMemoryPressure(final int level) {
+        if (level == sMemoryLevel) {
+            return;
+        }
+        sMemoryLevel = level;
+        final AndruavCameraCapturer stream = sActiveProfileTarget;
+        if (stream != null) {
+            stream.runOnCameraThread(stream::applyMemoryLevelOnCameraThread);
+        }
+        final AndruavCameraCapturer bus = sBusOnlyInstance;
+        if (bus != null && bus != stream) {
+            bus.runOnCameraThread(bus::applyMemoryLevelOnCameraThread);
+        }
+    }
+
+    /**
+     * Level changed while a session may be up: reopen it when the
+     * effective capture size or the bus-second-output decision changed.
+     * requestedWidth/Height/Fps stay the user's choice - the level only
+     * shifts what the session actually opens, so a later NORMAL level
+     * restores the full request.
+     */
+    private void applyMemoryLevelOnCameraThread() {
+        checkIsOnCameraThread();
+        if (!sessionRunning && !sessionOpening) {
+            return;   // the next openCameraSession applies the level
+        }
+        final int[] eff = MemoryPressurePolicy.captureSize(
+                requestedWidth, requestedHeight, sMemoryLevel);
+        final FrameBusSink sink = frameBusSink;
+        final boolean busWanted = sink != null && sink.isActive()
+                && MemoryPressurePolicy.busStreamAllowed(sMemoryLevel);
+        final boolean formatChanged = eff[0] != sessionWidth || eff[1] != sessionHeight;
+        final boolean busChanged = !sessionYuvPath && busWanted != busStreamInSession;
+        if (!formatChanged && !busChanged) {
+            return;
+        }
+        Logging.w(TAG, "memory pressure " + MemoryPressurePolicy.name(sMemoryLevel)
+                + " - capture " + sessionWidth + "x" + sessionHeight
+                + " -> " + eff[0] + "x" + eff[1]
+                + (busChanged ? ", frame-bus output " + (busWanted ? "restored" : "dropped") : ""));
+        stopInternal();
+        openCameraSession(requestedWidth, requestedHeight, requestedFps);
+    }
+
     /** May be called from any thread; real work runs on the camera thread. */
     public void requestCameraProfile(final int profile) {
         runOnCameraThread(() -> setCameraProfileOnCameraThread(profile));
@@ -1165,7 +1226,18 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             eventsListener.onCameraFlashChanged(flashMode);
         }
 
-        if (!findCaptureFormat(width, height, framerate)) {
+        // AN-0223: the session opens at the request scaled by the memory
+        // level - the recorded request stays untouched so a recovered
+        // level reopens at the full size.
+        final int[] eff = MemoryPressurePolicy.captureSize(width, height, sMemoryLevel);
+        sessionWidth = eff[0];
+        sessionHeight = eff[1];
+        if (eff[0] != width || eff[1] != height) {
+            Logging.w(TAG, "memory pressure " + MemoryPressurePolicy.name(sMemoryLevel)
+                    + " - capture " + width + "x" + height + " opens at "
+                    + eff[0] + "x" + eff[1]);
+        }
+        if (!findCaptureFormat(eff[0], eff[1], framerate)) {
             reportError("No supported capture formats.");
             return;
         }
@@ -1542,7 +1614,8 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             cameraProfile = wantedProfile;
         }
         final FrameBusSink sink = frameBusSink;
-        final boolean busActive = sink != null && sink.isActive();
+        final boolean busActive = sink != null && sink.isActive()
+                && MemoryPressurePolicy.busStreamAllowed(sMemoryLevel);
         final Integer hardwareLevel = cameraCharacteristics.get(
                 CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
         final boolean legacyHardware = hardwareLevel != null
@@ -1566,6 +1639,10 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             captureSurface = new Surface(surfaceTextureHelper.getSurfaceTexture());
         }
         surfaces.add(captureSurface);
+        if (!sessionYuvPath && sink != null && sink.isActive()
+                && !MemoryPressurePolicy.busStreamAllowed(sMemoryLevel)) {
+            Logging.w(TAG, "memory pressure critical - session drops the frame-bus output.");
+        }
         if (!sessionYuvPath && busActive) {
             final int busWidth = sink.busWidth() > 0 ? sink.busWidth() : captureFormat.width;
             final int busHeight = sink.busHeight() > 0 ? sink.busHeight() : captureFormat.height;

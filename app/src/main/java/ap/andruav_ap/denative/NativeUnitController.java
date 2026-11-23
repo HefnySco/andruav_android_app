@@ -193,6 +193,9 @@ public final class NativeUnitController {
 
         List<String> changed = regenerateQuietly(app);
         DeConfigSync.start(app);
+        // AN-0223: watch the memory split while the stack is up and
+        // degrade the camera/module set before the kernel kills us.
+        DeviceMemoryMonitor.start(app);
 
         final boolean commWasUp = supervisor.getState(DeUnitSupervisor.Module.DE_COMM)
                 == DeUnitSupervisor.State.RUNNING;
@@ -320,6 +323,9 @@ public final class NativeUnitController {
         // services on a config change, bypassing the supervisor and the
         // wanted flag - disarm it while the user has the stack off.
         DeConfigSync.stop(app);
+        // AN-0223: disarm the memory monitor first - a recovery edge while
+        // the stack tears down must not restart a module being stopped.
+        DeviceMemoryMonitor.stop();
         app.startService(new Intent(app, DeAndroidModuleService.class)
                 .setAction(DeAndroidModuleService.ACTION_STOP));
         // de_perceive, de_precland and de_tracker stop before their
