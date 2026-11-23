@@ -184,6 +184,8 @@ render loop — do not time it against the physical display.
   webclient `GCSWEB_quadcopter` (`./sim ctl -s quadcopter status`).
 - A human GCS can send LAND or track commands over the same bus the ops
   use (opmsg 1094/1093).
+- AN-0217 makes that loop a repeatable webclient scenario — see
+  `Phone-Rig-User-Loop.md` and `droneengage_studio/docs/RIG_DEMO.md`.
 
 ### Closed-loop landing video
 
