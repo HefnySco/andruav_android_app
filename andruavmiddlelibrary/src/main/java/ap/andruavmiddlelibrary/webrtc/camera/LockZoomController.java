@@ -34,8 +34,11 @@ public final class LockZoomController {
     private static final float TRACK_SLEW = 0.8f;
     /** Frame fraction per second the crop moves back to the full frame. */
     private static final float RESTORE_SLEW = 2.0f;
-    /** No box for this long counts as a lost track. */
-    private static final long TARGET_TIMEOUT_MS = 700;
+    /** No box for this long counts as a lost track. Above the ~1 s
+     *  frame-bus gap an FPV open/close costs (the camera changes owners
+     *  and de_tracker holds its lock through it), so the crop does not
+     *  restore mid-transition and re-zoom after (DE-0279). */
+    private static final long TARGET_TIMEOUT_MS = 2500;
     /** Smoothing on incoming boxes - trackers still jitter a little. */
     private static final float BOX_EMA_ALPHA = 0.4f;
     /** A residual smaller than this snaps to the wanted crop. */

@@ -171,7 +171,7 @@ public class LockZoomControllerTest {
         mLock.onTargetBox(0.05f, 0.05f, 0.1f, 0.13f, 0);
         settle(0, 2000);
         assertTrue(mLock.zoomed());
-        // No boxes for longer than the 700 ms target timeout.
+        // No boxes for longer than the 2500 ms target timeout.
         mLock.tick(2800);
         final int[] crop = settle(2800, 1000);
         assertFalse(mLock.zoomed());
