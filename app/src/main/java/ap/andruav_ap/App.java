@@ -457,8 +457,13 @@ public class App  extends MultiDexApplication implements IEventBus, IPreference 
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     final java.util.List<android.telephony.CellSignalStrength> strengths = sStrength.getCellSignalStrengths();
-                    if (!strengths.isEmpty()) {
-                        return strengths.get(0).getDbm();
+                    for (int i = 0; i < strengths.size(); ++i) {
+                        final int dbm = strengths.get(i).getDbm();
+                        // getDbm() reports CellSignalStrength.UNAVAILABLE (Integer.MAX_VALUE)
+                        // when the modem has no reading, and a real dBm is always negative.
+                        // Any non-negative value must fall through to the fallbacks below
+                        // instead of leaking onto the wire in CommSignalsStatus.r.
+                        if (dbm < 0) return dbm;
                     }
                 }
 
