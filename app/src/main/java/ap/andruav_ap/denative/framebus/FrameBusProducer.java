@@ -4,7 +4,7 @@ import android.util.Log;
 
 /**
  * JNI owner of the native frame-bus ring (AN-0197): a memfd ring in the
- * wire layout of droneengage_common helpers/frame_bus.hpp, served to
+ * wire layout of droneengage_common de_framebus/frame_bus.hpp, served to
  * consumers on a Unix socket (FrameBusHello + SCM_RIGHTS fd handoff).
  * The C++ side lives in deNative/src/main/cpp/de_framebus.cpp
  * (libde_framebus).

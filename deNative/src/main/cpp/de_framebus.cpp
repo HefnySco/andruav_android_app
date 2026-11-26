@@ -4,10 +4,10 @@
  *        ap.andruav_ap.denative.framebus.FrameBusProducer.
  *
  * Implements the wire layout of droneengage_common
- * helpers/frame_bus.hpp @ a802d06 - the structs below mirror that
- * header field for field (the vendored de_common pin in
- * deNative/external/ predates the frame bus, so the layout is
- * re-declared here; do not diverge). One producer owns a memfd ring of
+ * frame_bus.hpp @ a802d06 - the structs below mirror that
+ * header field for field (the file now lives in de_framebus/;
+ * the layout is re-declared here so libde_framebus stays
+ * self-contained - do not diverge). One producer owns a memfd ring of
  * raw frames, serves consumers on a Unix socket (FrameBusHello then the
  * ring fd over SCM_RIGHTS) and writes frames Java hands it.
  *
@@ -63,7 +63,7 @@ int memfdCreate(const char* name)
 #endif
 }
 
-// ---- mirrored wire layout (de_common helpers/frame_bus.hpp @ a802d06) ----
+// ---- mirrored wire layout (de_common frame_bus.hpp @ a802d06, now de_framebus/) ----
 
 constexpr uint32_t kMagic        = 0x31424644;  // "DFB1" LE
 constexpr uint32_t kVersion      = 1;
