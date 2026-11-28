@@ -25,6 +25,12 @@ public final class DeConfigSync implements SharedPreferences.OnSharedPreferenceC
     /** STOP kills the module process after at most 5 s; START must come after. */
     static final long RESTART_DELAY_MS = 6500;
 
+    /** The AI modules the ENABLE / AUTO-START flags govern. */
+    private static final DeUnitSupervisor.Module[] AI_MODULES = {
+            DeUnitSupervisor.Module.DE_PERCEIVE,
+            DeUnitSupervisor.Module.DE_PRECLAND,
+            DeUnitSupervisor.Module.DE_TRACKER};
+
     private static DeConfigSync instance;
 
     private final Context app;
@@ -33,6 +39,15 @@ public final class DeConfigSync implements SharedPreferences.OnSharedPreferenceC
 
     private DeConfigSync(Context app) {
         this.app = app;
+        // DE-0333: snapshot the flags at arming, not on the first
+        // debounced pass - a flip landing inside the first 500 ms would
+        // otherwise snapshot itself and the transition would be missed.
+        for (final DeUnitSupervisor.Module m : AI_MODULES) {
+            lastEnabled.put(m,
+                    ap.andruav_ap.denative.NativeUnitController.isModuleEnabled(app, m));
+            lastAutoStart.put(m,
+                    ap.andruav_ap.denative.NativeUnitController.isModuleAutoStart(app, m));
+        }
     }
 
     public static synchronized void start(Context context) {
@@ -95,30 +110,48 @@ public final class DeConfigSync implements SharedPreferences.OnSharedPreferenceC
     private final java.util.Map<DeUnitSupervisor.Module, Boolean> lastAutoStart =
             new java.util.HashMap<>();
 
+    /** What a flag flip does to a module right now. */
+    enum FlagAction {NONE, STOP, START}
+
+    /**
+     * The live flag-transition decision. ENABLE on->off stops the
+     * module; AUTO-START off->on starts an enabled module that is
+     * stopped - this is also the web path, a GCS Config_Preference
+     * write flipping the auto-start key. ENABLE off->on is NOT a start:
+     * the module joins the next native-stack bring-up.
+     */
+    static FlagAction flagTransition(final boolean wasEnabled, final boolean wasAuto,
+                                     final boolean enabled, final boolean autoStart,
+                                     final DeUnitSupervisor.State state) {
+        if (!enabled && wasEnabled) {
+            return FlagAction.STOP;
+        }
+        if (enabled && autoStart && !wasAuto
+                && state == DeUnitSupervisor.State.STOPPED) {
+            return FlagAction.START;
+        }
+        return FlagAction.NONE;
+    }
+
     private void applyModuleFlagTransitions() {
         final DeUnitSupervisor supervisor = DeUnitSupervisor.get();
-        for (final DeUnitSupervisor.Module m : new DeUnitSupervisor.Module[]{
-                DeUnitSupervisor.Module.DE_PERCEIVE,
-                DeUnitSupervisor.Module.DE_PRECLAND,
-                DeUnitSupervisor.Module.DE_TRACKER}) {
+        for (final DeUnitSupervisor.Module m : AI_MODULES) {
             final boolean enabled =
                     ap.andruav_ap.denative.NativeUnitController.isModuleEnabled(app, m);
             final boolean autoStart =
                     ap.andruav_ap.denative.NativeUnitController.isModuleAutoStart(app, m);
-            final Boolean wasEnabled = lastEnabled.put(m, enabled);
-            final Boolean wasAuto = lastAutoStart.put(m, autoStart);
-            if (wasEnabled == null || wasAuto == null) {
-                // First pass only snapshots - nothing to compare against.
-                continue;
-            }
-            if (!enabled && wasEnabled) {
-                supervisor.stop(m);
-            } else if (enabled && autoStart && !wasAuto
-                    && supervisor.getState(m) == DeUnitSupervisor.State.STOPPED) {
-                // The start goes through the supervisor like every other
-                // on-demand start - this is also the web path: a GCS
-                // Config_Preference write flipping the auto-start key.
-                supervisor.start(m);
+            final boolean wasEnabled = lastEnabled.put(m, enabled);
+            final boolean wasAuto = lastAutoStart.put(m, autoStart);
+            switch (flagTransition(wasEnabled, wasAuto, enabled, autoStart,
+                    supervisor.getState(m))) {
+                case STOP:
+                    supervisor.stop(m);
+                    break;
+                case START:
+                    supervisor.start(m);
+                    break;
+                default:
+                    break;
             }
         }
         ap.andruav_ap.denative.NativeUnitController.syncFrameBusConsumers(app);
@@ -140,17 +173,6 @@ public final class DeConfigSync implements SharedPreferences.OnSharedPreferenceC
         } else {
             m = DeUnitSupervisor.Module.DE_MAVLINK;
         }
-        // DE-0256: the bus consumers need the frame bus as their source.
-        // With the bus disabled, stop them but do not start them again.
-        final boolean needsBus = m == DeUnitSupervisor.Module.DE_PERCEIVE
-                || m == DeUnitSupervisor.Module.DE_PRECLAND
-                || m == DeUnitSupervisor.Module.DE_TRACKER;
-        final boolean busOff = needsBus
-                && !ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled;
-        // AN-0226: a disabled AI module never starts - same shape as
-        // busOff: stop it when a config change lands, skip the START.
-        final boolean moduleOff = needsBus
-                && !ap.andruav_ap.denative.NativeUnitController.isModuleEnabled(app, m);
         // Restart through the supervisor: a raw ACTION_STOP looked like a
         // crash to it, so it queued its own START that later hit the new
         // instance ("restart on repeated START") - a restart loop. Keep only
@@ -160,7 +182,7 @@ public final class DeConfigSync implements SharedPreferences.OnSharedPreferenceC
             handler.removeCallbacks(old);
         }
         DeUnitSupervisor.get().stop(m);
-        if (busOff || moduleOff) {
+        if (startBlocked(m)) {
             return;
         }
         final Runnable startLater = new Runnable() {
@@ -169,10 +191,31 @@ public final class DeConfigSync implements SharedPreferences.OnSharedPreferenceC
                 if (pendingStart.get(module) == this) {
                     pendingStart.remove(module);
                 }
+                // DE-0333: the gate moves - an ENABLE off or the frame
+                // bus going off inside the delay must stop this queued
+                // START from resurrecting the module.
+                if (startBlocked(m)) {
+                    return;
+                }
                 DeUnitSupervisor.get().start(m);
             }
         };
         pendingStart.put(module, startLater);
         handler.postDelayed(startLater, RESTART_DELAY_MS);
+    }
+
+    /**
+     * The gates on a restart's START half (the STOP always runs):
+     * DE-0256 - a bus consumer without the frame bus has no source;
+     * AN-0226 - a module with ENABLE off never starts. de_comm and
+     * de_mavlink are never gated. Checked when the restart is queued
+     * and again when the delayed START fires (DE-0333).
+     */
+    private boolean startBlocked(final DeUnitSupervisor.Module m) {
+        if (!ap.andruav_ap.denative.NativeUnitController.isAiModule(m)) {
+            return false;
+        }
+        return !ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled
+                || !ap.andruav_ap.denative.NativeUnitController.isModuleEnabled(app, m);
     }
 }
