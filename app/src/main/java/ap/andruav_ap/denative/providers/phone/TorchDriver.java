@@ -6,24 +6,32 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 
 import com.andruav.AndruavEngine;
 import com.andruav.event.fpv7adath.Event_FPV_CMD;
 
 import ap.andruav_ap.App;
+import ap.andruavmiddlelibrary.webrtc.camera.AndruavCameraCapturer;
+import ap.andruavmiddlelibrary.webrtc.camera.AndruavCameraControl;
 
 /**
  * {@code phone.torch} driver. The camera torch has exactly one owner at
- * a time: while FPVStreamingService runs, WebRTC owns the camera and the
- * torch goes through {@code PeerConnectionManager.setFlash} - reached by
- * posting the same {@link Event_FPV_CMD#FPV_CMD_FLASHCAM} event the GCS
- * camera-flash command uses. Otherwise the torch is driven directly via
+ * a time: while a capture session holds the camera the flash goes
+ * through that session's capturer - the FPV stream's one or the
+ * headless frame-bus one (AN-0197) - via
+ * {@link AndruavCameraCapturer#setOwnerFlash}; while the FPV stream is
+ * still opening, the {@link Event_FPV_CMD#FPV_CMD_FLASHCAM} event stores
+ * the flash on its capturer instead, so the session comes up with it.
+ * Otherwise the torch is driven directly via
  * {@link CameraManager#setTorchMode} on the back camera's flash unit.
  *
  * {@code strobe_hz > 0} turns a steady "on" into a blink on the main
  * looper (TO-BE section 5.2 torch note).
  */
 final class TorchDriver implements PhoneOutput.RateDriver {
+
+    private static final String TAG = "TorchDriver";
 
     private final Context m_context;
     private final double m_strobe_hz;
@@ -34,6 +42,7 @@ final class TorchDriver implements PhoneOutput.RateDriver {
     // bumped by every stop: a blink step from an older run must not toggle
     // or re-post itself (apply() may run off the main looper)
     private volatile int m_blink_gen;
+    private int m_error_logs;
 
     TorchDriver(final Context context, final double strobe_hz) {
         this.m_context = context;
@@ -67,6 +76,12 @@ final class TorchDriver implements PhoneOutput.RateDriver {
             case PLAN_STEADY:
                 return _set_torch(true);
             default:
+                // The blink loop cannot reach the ACTION_RESULT - prove
+                // the hardware path now and report its failure here.
+                final String err = _set_torch(true);
+                if (err != null) {
+                    return err;
+                }
                 _start_blink(rate_out[0], duty);
                 return null;
         }
@@ -105,7 +120,11 @@ final class TorchDriver implements PhoneOutput.RateDriver {
                     if (gen != m_blink_gen) return;
                 }
                 m_blink_lit = !m_blink_lit;
-                _set_torch(m_blink_lit);
+                final String err = _set_torch(m_blink_lit);
+                if (err != null && (m_error_logs++ % 100) == 0) {
+                    Log.w(TAG, "torch blink step failed: " + err
+                            + " (count " + m_error_logs + ")");
+                }
                 m_handler.postDelayed(this, m_blink_lit ? lit_ms : off_ms);
             }
         };
@@ -121,15 +140,28 @@ final class TorchDriver implements PhoneOutput.RateDriver {
     }
 
     private String _set_torch(final boolean on) {
+        // Whichever capture session owns the camera drives the torch on
+        // its repeating request - a direct setTorchMode would be refused
+        // while a session holds the device. Covers the FPV stream's
+        // capturer and the headless frame-bus one (AN-0197); a bus-only
+        // session a stream already claims is skipped inside the call.
+        final String[] err = new String[1];
+        if (AndruavCameraCapturer.setOwnerFlash(
+                on ? AndruavCameraControl.FLASH_ON : AndruavCameraControl.FLASH_OFF,
+                err)) {
+            return err[0];
+        }
         if (App.isFPVStreamingServiceRunning()) {
-            // WebRTC holds the camera: setTorchMode would collide with the
-            // capture session, so go through the streaming service instead.
+            // FPV is up but its session still opens (the bus capturer
+            // yielded for it): the event stores the flash on the stream
+            // capturer so the session comes up with the torch set.
             final Event_FPV_CMD cmd = new Event_FPV_CMD(Event_FPV_CMD.FPV_CMD_FLASHCAM);
             cmd.ACT = on;
             AndruavEngine.getEventBus().post(cmd);
             return null;
         }
         try {
+            // No capturer holds the camera - drive the torch directly.
             final CameraManager camera_manager =
                     (CameraManager) m_context.getSystemService(Context.CAMERA_SERVICE);
             final String camera_id = _flash_camera_id(camera_manager);

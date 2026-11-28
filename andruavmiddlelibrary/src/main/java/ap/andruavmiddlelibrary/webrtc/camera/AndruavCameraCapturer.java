@@ -100,6 +100,10 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     private static final int CAMERA_IN_USE_RETRY_MS = 300;
     private static final int CAMERA_IN_USE_RETRY_MAX = 10;
     private static final int BUS_RESUME_DELAY_MS = 500;
+    // Bounded wait for the camera thread's answer in setOwnerFlash: a
+    // wedged camera thread must not stall a phone-output caller or the
+    // torch's blink loop forever (AN-0225).
+    private static final int OWNER_FLASH_WAIT_MS = 250;
     // Bounded wait for the bus's device close in yieldForStream: a
     // same-uid open while the bus still holds the camera evicts its
     // session instead of failing CAMERA_IN_USE (AN-0219).
@@ -496,28 +500,29 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         runOnCameraThread(() -> setFlashOnCameraThread(onOff));
     }
 
-    private void setFlashOnCameraThread(final int onOff) {
+    private String setFlashOnCameraThread(final int onOff) {
         if (cameraFrontFacing) {
             // Front camera has no torch - same FlashDisabled reply as the fork.
             if (eventsListener != null) {
                 eventsListener.onCameraFlashChanged(AndruavCameraControl.FLASH_DISABLED);
             }
-            return;
+            return "front camera has no flash";
         }
         if (onOff != AndruavCameraControl.FLASH_ON && onOff != AndruavCameraControl.FLASH_OFF) {
-            return;
+            return "unknown flash mode " + onOff;
         }
 
         flashMode = onOff;
         if (sessionRunning && captureRequestBuilder != null) {
             applyFlashMode(captureRequestBuilder);
             if (!updateRepeatingRequest()) {
-                return;
+                return "capture request update failed";
             }
         }
         if (eventsListener != null) {
             eventsListener.onCameraFlashChanged(onOff);
         }
+        return null;
     }
 
     private void applyFlashMode(final CaptureRequest.Builder requestBuilder) {
@@ -546,6 +551,63 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             return AndruavCameraControl.FLASH_DISABLED;
         }
         return flashMode;
+    }
+
+    /**
+     * Flash for callers outside a streaming session (AN-0225): applies the
+     * flash on whichever capturer's running session owns the camera - a
+     * WebRTC stream or the headless frame-bus one - and waits, bounded by
+     * {@link #OWNER_FLASH_WAIT_MS}, for the camera thread to apply it. A
+     * bus-only session while a stream claims the camera does not count as
+     * the owner: it is about to yield, so the caller routes the flash to
+     * the stream side instead.
+     *
+     * @param errOut one-slot out param - the failure text, or null on
+     *               success. May be null.
+     * @return true when an owner applied (or refused) the flash; false
+     *         means no capturer session owns the camera and the caller
+     *         falls back to CameraManager.setTorchMode.
+     */
+    public static boolean setOwnerFlash(final int onOff, final String[] errOut) {
+        AndruavCameraCapturer target = sActiveProfileTarget;
+        if (target != null && target.busOnly && sStreamClaims.get() > 0) {
+            target = null;
+        }
+        if (target == null || target.cameraThreadHandler == null) {
+            return false;
+        }
+        final AndruavCameraCapturer owner = target;
+        final boolean[] owned = {true};
+        final CountDownLatch done = new CountDownLatch(1);
+        final Runnable apply = () -> {
+            if (!owner.sessionRunning) {
+                // The session ended between the owner read and this run -
+                // no owner anymore: the caller takes the direct torch path.
+                owned[0] = false;
+            } else if (errOut != null && errOut.length > 0) {
+                errOut[0] = owner.setFlashOnCameraThread(onOff);
+            } else {
+                owner.setFlashOnCameraThread(onOff);
+            }
+            done.countDown();
+        };
+        if (Thread.currentThread() == owner.cameraThreadHandler.getLooper().getThread()) {
+            apply.run();
+        } else {
+            owner.cameraThreadHandler.post(apply);
+            try {
+                if (!done.await(OWNER_FLASH_WAIT_MS, TimeUnit.MILLISECONDS)
+                        && errOut != null && errOut.length > 0) {
+                    errOut[0] = "camera session did not answer";
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                if (errOut != null && errOut.length > 0) {
+                    errOut[0] = "interrupted";
+                }
+            }
+        }
+        return owned[0];
     }
 
     @Override
