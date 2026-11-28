@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import org.json.JSONArray;
@@ -59,6 +60,11 @@ public class PhoneProvider implements DeCapabilityProvider {
     /** TO-BE section 6: "push deltas on provider change (state <= 2/s)". */
     private static final long MIN_PUBLISH_INTERVAL_MS = 500;
 
+    /* AN-0232: the live keyword source is polled this often; a keyword
+     * added or removed in the SMS preferences republishes the advert
+     * within one tick. */
+    private static final long SMS_ADVERT_RESYNC_MS = 2000;
+
     private static final String ADVERT = "{"
             + "\"schema\":\"de.cap/1\","
             + "\"ns\":\"phone\","
@@ -89,9 +95,14 @@ public class PhoneProvider implements DeCapabilityProvider {
     private final Set<String> m_ignored_once = new HashSet<>();
     /** sms_send send times inside the rate window (config send_limit). */
     private final List<Long> m_sms_sends = new ArrayList<>();
+    /** The keyword set the last built advert carried - the resync
+     *  compares the live source against it (AN-0232). */
+    private final Set<String> m_sms_advertised = new HashSet<>();
 
     private CapabilityHost m_host;
     private ScheduledExecutorService m_scheduler;
+    /** AN-0232: the periodic advert resync while keywords_live is wired. */
+    private ScheduledFuture<?> m_sms_resync;
     private long m_last_publish_ms;
     private boolean m_publish_pending;
     /** First bus publish after attach() goes out flagged full. */
@@ -151,6 +162,16 @@ public class PhoneProvider implements DeCapabilityProvider {
             if (this.m_scheduler == null) {
                 this.m_scheduler = Executors.newSingleThreadScheduledExecutor();
             }
+            /* AN-0232: with a live keyword source wired, a keyword added
+             * or removed in the SMS preferences republishes the advert
+             * within one resync tick - no SMS has to arrive first. */
+            if (this.m_sms != null && this.m_sms.keywords_live != null
+                    && this.m_sms_resync == null) {
+                this.m_sms_resync = this.m_scheduler.scheduleWithFixedDelay(
+                        this::_sync_sms_advert,
+                        SMS_ADVERT_RESYNC_MS, SMS_ADVERT_RESYNC_MS,
+                        TimeUnit.MILLISECONDS);
+            }
         }
     }
 
@@ -158,6 +179,7 @@ public class PhoneProvider implements DeCapabilityProvider {
     public void stop() {
         synchronized (m_publish_lock) {
             this.m_host = null;
+            this.m_sms_resync = null;
             if (this.m_scheduler != null) {
                 this.m_scheduler.shutdownNow();
                 this.m_scheduler = null;
@@ -227,9 +249,18 @@ public class PhoneProvider implements DeCapabilityProvider {
 
             // AN-0128: sms_<kw> resources (class "sms") + the *.received
             // fact pattern + the rate-limited sms_send action.
+            // AN-0232: the advert declares the CONFIGURED keywords - the
+            // live prefs source when wired, the attach-time snapshot
+            // otherwise - and records the set it carried so the resync
+            // can tell a preferences change apart from a no-op.
             if (m_sms != null) {
-                for (final String keyword : m_sms.keywords) {
+                final List<String> keywords = _sms_keywords();
+                for (final String keyword : keywords) {
                     resources.put("sms_" + keyword, "sms");
+                }
+                synchronized (m_publish_lock) {
+                    this.m_sms_advertised.clear();
+                    this.m_sms_advertised.addAll(keywords);
                 }
                 patterns.put("*.received", _kv(
                         "kind", "fact",
@@ -570,6 +601,50 @@ public class PhoneProvider implements DeCapabilityProvider {
     // ------------------------------------------------------------------
     // internals
     // ------------------------------------------------------------------
+
+    /**
+     * AN-0232: the keywords the advert declares - the live configured
+     * list when the app wired a supplier (the same prefs the settings
+     * screen and the SMS gate use), else the attach-time snapshot.
+     */
+    private List<String> _sms_keywords() {
+        if (m_sms.keywords_live != null) {
+            final List<String> live = m_sms.keywords_live.get();
+            return live != null ? live : new ArrayList<>();
+        }
+        return m_sms.keywords;
+    }
+
+    /**
+     * AN-0232: one resync tick - republish the advert when the live
+     * configured keyword set differs from the set the last advert
+     * carried. Runs on the publish scheduler while keywords_live is
+     * wired; package-visible so tests can drive a tick directly.
+     */
+    void _sync_sms_advert() {
+        if (m_sms == null || m_sms.keywords_live == null) return;
+        final CapabilityHost host;
+        synchronized (m_publish_lock) {
+            host = this.m_host;
+        }
+        if (host == null) return;
+        final List<String> live;
+        try {
+            live = m_sms.keywords_live.get();
+        } catch (RuntimeException e) {
+            /* a prefs hiccup must not kill the periodic resync - skip
+             * this tick and retry on the next one */
+            return;
+        }
+        final Set<String> current = new HashSet<>();
+        if (live != null) current.addAll(live);
+        synchronized (m_publish_lock) {
+            if (current.equals(this.m_sms_advertised)) return;
+        }
+        /* refreshAdverts() rebuilds the advert - _build_advert records
+         * the new set, so a no-change refresh never loops */
+        host.refreshAdverts();
+    }
 
     /** phone.sms_send {contact, text}: the contact is a name from the
      *  configured contact book - never a number - and the action is

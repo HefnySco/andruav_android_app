@@ -101,6 +101,7 @@ public class PhoneSmsTriggerTest {
     private final List<String[]> mSmsSent = new ArrayList<>();
     private long mMaxAgeS = AndruavSMSClientParser.DEFAULT_MAX_AGE_S;
     private String mGateKeywords = "go, abort, rtl";
+    private String mLiveKeywords = "";
 
     private void setGate(final List<String> contacts) {
         AndruavSMSClientParser.setGateConfigProvider(
@@ -244,6 +245,59 @@ public class PhoneSmsTriggerTest {
         assertTrue(mHost.names.isEmpty());
         assertEquals(1, mSmsSent.size());
         assertEquals(MOM_NUMBER, mSmsSent.get(0)[0]);
+    }
+
+    /* AN-0232: the advert declares the CONFIGURED keywords - the live
+     * prefs source - even while the attach-time snapshot is still
+     * empty, so phone.sms_<kw>.received is pickable before any SMS
+     * arrives. */
+    @Test
+    public void advertCarriesConfiguredKeywordsBeforeAnySms() throws Exception {
+        mSms.keywords.clear();
+        mLiveKeywords = "go";
+        mSms.keywords_live = () -> SmsKeywords.parse(mLiveKeywords);
+        final JSONObject advert = (JSONObject) mProvider.adverts().get(0);
+        assertEquals("sms", advert.getJSONObject("resources").getString("sms_go"));
+    }
+
+    /* AN-0232: a keyword added in the preferences republishes the
+     * advert - no SMS has to arrive first. */
+    @Test
+    public void keywordAddedInPrefsRepublishesAdvert() throws Exception {
+        mLiveKeywords = "go, abort";
+        mSms.keywords_live = () -> SmsKeywords.parse(mLiveKeywords);
+        mProvider.adverts();                  // the advertised set
+        mLiveKeywords = "go, abort, night";   // added in the preferences
+        mProvider._sync_sms_advert();
+        assertEquals(1, mHost.refreshes);
+        final JSONObject advert = (JSONObject) mProvider.adverts().get(0);
+        assertEquals("sms", advert.getJSONObject("resources").getString("sms_night"));
+    }
+
+    /* AN-0232: a keyword removed from the preferences leaves the
+     * advert on the next resync tick. */
+    @Test
+    public void keywordRemovedInPrefsRepublishesAdvert() throws Exception {
+        mLiveKeywords = "go, abort";
+        mSms.keywords_live = () -> SmsKeywords.parse(mLiveKeywords);
+        mProvider.adverts();
+        mLiveKeywords = "abort";              // removed in the preferences
+        mProvider._sync_sms_advert();
+        assertEquals(1, mHost.refreshes);
+        final JSONObject advert = (JSONObject) mProvider.adverts().get(0);
+        assertFalse(advert.getJSONObject("resources").has("sms_go"));
+        assertEquals("sms", advert.getJSONObject("resources").getString("sms_abort"));
+    }
+
+    /* AN-0232: an unchanged keyword set never republishes. */
+    @Test
+    public void unchangedKeywordsDoNotRepublish() {
+        mLiveKeywords = "go, abort";
+        mSms.keywords_live = () -> SmsKeywords.parse(mLiveKeywords);
+        mProvider.adverts();
+        mProvider._sync_sms_advert();
+        mProvider._sync_sms_advert();
+        assertEquals(0, mHost.refreshes);
     }
 
     @Test

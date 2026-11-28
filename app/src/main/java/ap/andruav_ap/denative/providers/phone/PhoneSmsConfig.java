@@ -30,7 +30,9 @@ public class PhoneSmsConfig {
      * asks keywords_live instead when the app wires one - the same live
      * prefs the SMS gate reads - so a keyword configured while the
      * service runs fires its fact instead of dropping. Null keeps the
-     * snapshot behavior (tests, headless use). */
+     * snapshot behavior (tests, headless use).
+     * AN-0232: while wired, the advert also declares the live list and
+     * the provider republishes it when the configured set changes. */
     public Supplier<List<String>> keywords_live = null;
     public Map<String, String> contacts = new HashMap<>();
     public SmsSender sender = null;
