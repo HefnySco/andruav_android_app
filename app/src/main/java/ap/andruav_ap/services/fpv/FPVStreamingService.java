@@ -63,8 +63,9 @@ import ap.andruavmiddlelibrary.webrtc.classes.VideoByteRenderer;
  * accidental power-button press against a drone mount) instead of being torn down in Activity
  * onPause() as before. FPVDroneRTCWebCamActivity/FPVModuleRTCWebCamActivity bind to this service
  * only to attach/detach their local-preview SurfaceViewRenderer; they never stop capture directly.
- * Streaming stops only through the {@link _7adath_StopAndroidCamera} event (UI stop button, or the
- * remote RemoteCommand_STREAMVIDEO Act:false command once no consumer remains).
+ * Streaming stops only through the {@link _7adath_StopAndroidCamera} event (UI stop button).
+ * A remote RemoteCommand_STREAMVIDEO Act:false command closes only that viewer's peer, so the
+ * service stays ready for a later join while the camera suspends when no consumer remains.
  */
 public class FPVStreamingService extends Service implements IRTCListener, VideoSink, VSink,
         CameraController.StreamingLink {
@@ -306,12 +307,19 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
                         a7adath_FPV_CMD.ACT != null && a7adath_FPV_CMD.ACT,
                         CameraController.SRC_GCS);
                 break;
+
+            case Event_FPV_CMD.FPV_CMD_STREAMVIDEO:
+                if ((a7adath_FPV_CMD.ACT == null || !a7adath_FPV_CMD.ACT)
+                        && (a7adath_FPV_CMD.Requester != null)) {
+                    mPeerConnectionManager.disconnectVideoPeer(a7adath_FPV_CMD.Requester.PartyID);
+                    pauseCaptureIfIdle();
+                }
+                break;
         }
     }
 
     /**
-     * Single funnel for real stop - posted by the UI stop button and by the remote
-     * RemoteCommand_STREAMVIDEO Act:false handler once no video consumer remains.
+     * Single funnel for real stop - posted by the UI stop button.
      */
     @Subscribe
     public void onEvent(final _7adath_StopAndroidCamera event) {
@@ -434,18 +442,12 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
             // with a bare "joinme"). Relying solely on that command's mVideoRequests bookkeeping
             // left the camera running (and this Activity stuck open) after every browser-side close.
             // The peer count is the one signal a plain hangup always produces, regardless of which
-            // command flow the viewer used to start - stop for real once nobody is left watching.
+            // command flow the viewer used to start - release the camera once nobody is left watching.
             //
-            // NOTE: We do NOT auto-stop on viewer disconnect.
-            // Stopping the service kills the PeerConnectionManager, but the FPV Activity is still
-            // bound (BIND_AUTO_CREATE), so the service stays alive as a shell with no PCM. When the
-            // web reconnects, startFPVStreamingService() is a no-op (iFPVStreamingService was cleared)
-            // but the old service instance is still alive — the new startForegroundService() call
-            // delivers onStartCommand to the old shell, which SHOULD call initRTC()... but in
-            // practice the web's "joinme" doesn't reliably trigger _7adath_InitAndroidCamera after
-            // a stop, leaving the user unable to restream. Keeping capture alive across viewer
-            // connect/disconnect fixes restream.
-            // The user controls when streaming stops via the FPV exit button.
+            // Keep the service and PeerConnectionManager alive so the next join can reuse them,
+            // but release the camera hardware once no viewer remains. This preserves the restream
+            // path without keeping the camera active in private.
+            pauseCaptureIfIdle();
         });
     }
 
@@ -465,6 +467,9 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
      */
     private String startRecording() {
         mRecordVideo = false;
+        if ((mPeerConnectionManager == null) || !mPeerConnectionManager.resumeVideoCapture()) {
+            return null;
+        }
         mLastRecordingFile = null;
         final int[] recordDimensions = Preference.getActiveCameraDimensions(null);
         final int width = recordDimensions[0];
@@ -507,6 +512,7 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
             // be reported as recording to the choke point
             if (mVideoFileRenderer == null && mcameraRecorder == null) {
                 mRecordVideo = false;
+                pauseCaptureIfIdle();
                 return null;
             }
 
@@ -532,6 +538,7 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
         } catch (Exception e) {
             e.printStackTrace();
             mRecordVideo = false;
+            pauseCaptureIfIdle();
             return null;
         }
     }
@@ -567,14 +574,22 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
         }
         AndruavFacade.broadcastID();
         com.andruav.AndruavDroneFacade.sendCameraList(false, null);
+        pauseCaptureIfIdle();
         return file;
+    }
+
+    private void pauseCaptureIfIdle() {
+        if (mRecordVideo || (mPeerConnectionManager == null)) return;
+        if (!mPeerConnectionManager.hasActiveVideoPeers()) {
+            mPeerConnectionManager.suspendVideoCapture();
+        }
     }
 
     ///////////////////////  CameraController.StreamingLink
 
     @Override
     public boolean isCapturing() {
-        return (mPeerConnectionManager != null) && !mPeerConnectionManager.isAudioOnly();
+        return (mPeerConnectionManager != null) && mPeerConnectionManager.isVideoCapturing();
     }
 
     @Override

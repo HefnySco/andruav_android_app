@@ -229,8 +229,8 @@ public class CameraController implements CameraBackend {
     @Override
     public String resolveChannelKey(final String channel) {
         if (channel == null || channel.isEmpty()) {
-            final String active = activeChannelKey();
-            return (active != null) ? active : streamChannelKey();
+            final String linked = linkedChannelKey(mStreamingLink);
+            return (linked != null) ? linked : streamChannelKey();
         }
         ensureChannels();
         for (final Channel c : mChannels) {
@@ -284,11 +284,9 @@ public class CameraController implements CameraBackend {
         return (channel != null) ? channel.key : null;
     }
 
-    /** Key of the channel the WebRTC capturer is on, or null when idle. */
-    @Override
-    public String activeChannelKey() {
-        final StreamingLink link = mStreamingLink;
-        if (link == null || !link.isCapturing()) return null;
+    /** Key of the channel a registered streaming link is configured to capture. */
+    private String linkedChannelKey(final StreamingLink link) {
+        if (link == null) return null;
         ensureChannels();
         final String deviceName = link.captureDeviceName();
         if (deviceName != null) {
@@ -303,6 +301,14 @@ public class CameraController implements CameraBackend {
             }
         }
         return defaultChannelKey();
+    }
+
+    /** Key of the channel the WebRTC capturer is on, or null when idle. */
+    @Override
+    public String activeChannelKey() {
+        final StreamingLink link = mStreamingLink;
+        if (link == null || !link.isCapturing()) return null;
+        return linkedChannelKey(link);
     }
 
     // ---- fact listener (registered by the camera capability provider) ---------
@@ -520,7 +526,7 @@ public class CameraController implements CameraBackend {
             }
             // requested channel is not the one being streamed: try the
             // device directly below (multi-camera devices may allow it).
-        } else if (App.isFPVStreamingServiceRunning() || App.pendingFPVStart) {
+        } else if ((link == null) && (App.isFPVStreamingServiceRunning() || App.pendingFPVStart)) {
             // A stream start is in flight (_7adath_InitAndroidCamera raced
             // us): wait for the capturer rather than competing for the
             // camera device with Camera2.
@@ -541,12 +547,34 @@ public class CameraController implements CameraBackend {
         return outcome.jpeg;
     }
 
+    /** Wait until FPVStreamingService registers its streaming link. */
+    private boolean awaitStreamingLink(final long timeoutMs) {
+        final long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (mStreamingLink != null) return true;
+            synchronized (mLinkLock) {
+                try {
+                    mLinkLock.wait(250);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
     /** Wait until FPVStreamingService's capturer is producing frames. */
     private boolean awaitStreamingCapture(final long timeoutMs) {
         final long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
             final StreamingLink link = mStreamingLink;
-            if (link != null && link.isCapturing()) return true;
+            if (link != null) {
+                if (link.isCapturing()) return true;
+                // A registered but idle link means the camera is free by design;
+                // do not wait for a viewer when a direct headless still can use it.
+                return false;
+            }
             if (!App.isFPVStreamingServiceRunning() && !App.pendingFPVStart) return false;
             synchronized (mLinkLock) {
                 try {
@@ -835,7 +863,7 @@ public class CameraController implements CameraBackend {
         }
 
         StreamingLink link = mStreamingLink;
-        if (on && (link == null || !link.isCapturing())) {
+        if (on && (link == null)) {
             // Recording encodes the capturer's frames: bring the streaming
             // service up first, the same way a remote video request does.
             try {
@@ -844,20 +872,20 @@ public class CameraController implements CameraBackend {
                 if (err != null && err.length > 0) err[0] = "cannot start camera service: " + e;
                 return false;
             }
-            awaitStreamingCapture(RECORD_STREAM_TIMEOUT_MS);
+            awaitStreamingLink(RECORD_STREAM_TIMEOUT_MS);
             link = mStreamingLink;
         }
 
-        if (link == null || !link.isCapturing()) {
+        if (link == null) {
             if (err != null && err.length > 0) {
-                err[0] = "no camera capture running - recording needs the video pipeline";
+                err[0] = "no video pipeline - recording needs the camera service";
             }
             return false;
         }
 
         // The WebRTC capturer owns exactly one camera: record only the
-        // channel it is on.
-        final String active = activeChannelKey();
+        // channel it is configured to capture, even while capture is paused.
+        final String active = linkedChannelKey(link);
         if (!ch.equals(active)) {
             if (err != null && err.length > 0) {
                 err[0] = "channel '" + ch + "' is not the active stream ('" + active

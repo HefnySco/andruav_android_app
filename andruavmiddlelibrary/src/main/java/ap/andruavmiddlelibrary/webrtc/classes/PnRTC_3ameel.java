@@ -182,6 +182,16 @@ public class PnRTC_3ameel {
         return (this.pcClient.peers.size() !=0);
     }
 
+
+    public boolean hasActivePeersOnChannel (final String channel)
+    {
+        if (channel == null) return false;
+        for (final PnPeer peer : this.pcClient.getPeers()) {
+            if (channel.equals(peer.mChannel) && !PnPeer.STATUS_DISCONNECTED.equals(peer.status)) return true;
+        }
+        return false;
+    }
+
     /**
      * Close a single peer connection. Send a PubNub hangup signal as well
      * @param userId User to close a connection with

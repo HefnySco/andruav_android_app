@@ -83,6 +83,7 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
     private int mCaptureHeight = 720;
     private int mCaptureFps = 15;
     private boolean mCapturing;
+    private volatile String mVideoChannelName;
     private SharedPreferences.OnSharedPreferenceChangeListener mStreamResolutionPrefListener;
 
     // Weak-link quality stepping (AN-0099): poll connected peers'
@@ -175,6 +176,16 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
     public boolean hasActivePeers ()
     {
         return pnRTC3ameel.hasActivePeers();
+    }
+
+    public boolean hasActiveVideoPeers ()
+    {
+        return (pnRTC3ameel != null) && pnRTC3ameel.hasActivePeersOnChannel(mVideoChannelName);
+    }
+
+    private boolean isVideoPeer (final PnPeer peer)
+    {
+        return (peer != null) && (mVideoChannelName != null) && mVideoChannelName.equals(peer.mChannel);
     }
 
     public EglBase.Context getEglBaseContextTX ()
@@ -343,8 +354,6 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
             mCamFirstFrameLogged = false;
             mCamFreezeCount = 0;
             mCamEncoderErrorCount = 0;
-            capturer.startCapture(mCaptureWidth, mCaptureHeight, mCaptureFps);
-            mCapturing = true;
 
             // Now we can add our tracks.
             // The track id must equal the published camera entry's "id" -
@@ -361,6 +370,7 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
             });
 
             CameraID = channelName;
+            mVideoChannelName = channelName;
             mAudioOnly = false;
             return true;
         }
@@ -390,6 +400,37 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
     public boolean isAudioOnly ()
     {
         return mAudioOnly;
+    }
+
+    public synchronized boolean isVideoCapturing()
+    {
+        return mCapturing;
+    }
+
+    public synchronized boolean resumeVideoCapture()
+    {
+        if ((capturer == null) || mCapturing || isAudioOnly()) return mCapturing;
+        try {
+            capturer.startCapture(mCaptureWidth, mCaptureHeight, mCaptureFps);
+            mCapturing = true;
+        } catch (Exception ex) {
+            AndruavEngine.log().logException("rtc-video-resume", ex);
+        }
+        return mCapturing;
+    }
+
+    public synchronized void suspendVideoCapture()
+    {
+        if ((capturer == null) || !mCapturing) return;
+        try {
+            capturer.stopCapture();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ex) {
+            AndruavEngine.log().logException("rtc-video-suspend", ex);
+        }
+        mCapturing = false;
+        resetLinkQualityState();
     }
 
 
@@ -968,6 +1009,13 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
 
 
 
+    public void disconnectVideoPeer (final String unitID)
+    {
+        if ((unitID == null) || (mVideoChannelName == null)) return;
+        disconnectToDrone(unitID, mVideoChannelName);
+    }
+
+
     public void disconnectToDrone (final String unitID, final String channel)
     {
         try
@@ -1289,9 +1337,12 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
             // called when a remote closes connection with this Drone
             if (peer.status.equals(PnPeer.STATUS_CONNECTED))
             {
-                trackStatsPeer(peer);
+                if (isVideoPeer(peer)) {
+                    resumeVideoCapture();
+                    trackStatsPeer(peer);
+                    forceKeyFrame();
+                }
                 mIRTCListener.onPeerConnected(peer.id);
-                forceKeyFrame();
             }
             else if (peer.status.equals(PnPeer.STATUS_DISCONNECTED))
             {

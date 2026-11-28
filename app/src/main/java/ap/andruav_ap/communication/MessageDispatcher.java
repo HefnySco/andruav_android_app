@@ -510,11 +510,12 @@ public class MessageDispatcher {
                                 } else {
                                     // this is WRONG not after UAVOS update
                                     AndruavSettings.mVideoRequests.remove(andruavUnit.PartyID);
-                                    // Do NOT auto-stop on viewer disconnect. Stopping the service
-                                    // kills the PeerConnectionManager but the FPV Activity keeps the
-                                    // service alive (BIND_AUTO_CREATE), leaving a shell that can't
-                                    // restream when the web reconnects. Keep capture alive — the
-                                    // user stops streaming via the FPV exit button.
+                                    // Close only this requester's video peer. The streaming service
+                                    // stays alive for a later join, but the camera can suspend.
+                                    event_fpv_cmd = new Event_FPV_CMD(Event_FPV_CMD.FPV_CMD_STREAMVIDEO);
+                                    event_fpv_cmd.Requester = andruavUnit;
+                                    event_fpv_cmd.ACT = false;
+                                    EventBus.getDefault().post(event_fpv_cmd);
                                 }
 
 
