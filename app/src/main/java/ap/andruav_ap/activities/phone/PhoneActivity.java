@@ -5,9 +5,12 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.os.Bundle;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.TextView;
 
@@ -35,13 +38,14 @@ public class PhoneActivity extends BaseAndruavShasha {
     private static final int TAB_IMU = 0;
     private static final int TAB_GPS = 1;
     private static final int TAB_SMS = 2;
+    private static final int TAB_AI = 3;
 
     private View[] mTabRows;
     private TextView[] mTabLabels;
     private View[] mTabIndicators;
     private View mSmsDot;
 
-    private final Fragment[] mFragments = new Fragment[3];
+    private final Fragment[] mFragments = new Fragment[4];
 
     @Override
     protected void attachBaseContext(final Context newBase) {
@@ -75,6 +79,43 @@ public class PhoneActivity extends BaseAndruavShasha {
                 findViewById(R.id.phone_tab_imu_indicator),
                 findViewById(R.id.phone_tab_gps_indicator),
                 findViewById(R.id.phone_tab_sms_indicator)};
+
+        // AN-0226 (TASK-191): the fourth tab (AI) is appended in code so
+        // res/ stays untouched - the strip is the tabs' parent layout.
+        final LinearLayout strip = (LinearLayout) mTabRows[TAB_SMS].getParent();
+        final TextView aiLabel;
+        final View aiIndicator;
+        final LinearLayout aiRow = new LinearLayout(this);
+        aiRow.setOrientation(LinearLayout.VERTICAL);
+        aiRow.setGravity(Gravity.CENTER_HORIZONTAL);
+        aiRow.setClickable(true);
+        aiRow.setFocusable(true);
+        final TypedValue selectable = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, selectable, true);
+        aiRow.setBackgroundResource(selectable.resourceId);
+        aiRow.setPadding(0, dp(14), 0, 0);
+        aiLabel = new TextView(this);
+        aiLabel.setText("AI");
+        aiLabel.setTextColor(ThemeColors.get(this, R.attr.deTextDim));
+        aiLabel.setTextSize(13);
+        aiLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+        aiLabel.setLetterSpacing(0.06f);
+        aiRow.addView(aiLabel);
+        aiIndicator = new View(this);
+        aiIndicator.setBackgroundColor(ThemeColors.get(this, R.attr.deAccent));
+        aiIndicator.setVisibility(View.INVISIBLE);
+        final LinearLayout.LayoutParams indicatorLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+        indicatorLp.topMargin = dp(12);
+        aiRow.addView(aiIndicator, indicatorLp);
+        strip.addView(aiRow, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        mTabRows = new View[]{mTabRows[0], mTabRows[1], mTabRows[2], aiRow};
+        mTabLabels = new TextView[]{mTabLabels[0], mTabLabels[1], mTabLabels[2], aiLabel};
+        mTabIndicators = new View[]{mTabIndicators[0], mTabIndicators[1], mTabIndicators[2],
+                aiIndicator};
+
         for (int i = 0; i < mTabRows.length; i++) {
             final int index = i;
             mTabRows[i].setOnClickListener(v -> selectTab(index));
@@ -90,7 +131,12 @@ public class PhoneActivity extends BaseAndruavShasha {
         mFragments[TAB_IMU] = new PhoneImuFragment();
         mFragments[TAB_GPS] = new PhoneGpsFragment();
         mFragments[TAB_SMS] = new PhoneSmsFragment();
+        mFragments[TAB_AI] = new PhoneAiFragment();
         selectTab(TAB_IMU);
+    }
+
+    private int dp(final int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
     private void selectTab(final int index) {

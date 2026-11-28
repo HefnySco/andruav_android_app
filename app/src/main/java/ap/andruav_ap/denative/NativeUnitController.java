@@ -58,6 +58,13 @@ public final class NativeUnitController {
     private static final String PREFS_STACK = "de_native_stack";
     private static final String KEY_STACK_WANTED = "wanted";
 
+    /** AN-0226: per-AI-module switches live in the RCMOBILE_FPV store -
+     *  the same file a GCS Config_Preference write lands on, so the web
+     *  flips them the same way the AI tab does. DeConfigSync hears every
+     *  write there and applies the transition live. */
+    private static final String KEY_MODULE_SUFFIX_ENABLE = "_enabled";
+    private static final String KEY_MODULE_SUFFIX_AUTOSTART = "_autostart";
+
     /** Poll cadence while waiting for the outgoing stack to go offline. */
     private static final long POLL_MS = 250;
     /**
@@ -221,7 +228,8 @@ public final class NativeUnitController {
         // frame bus - then the module has no frame source at all and
         // the start below skips it anyway.
         if (perceiveWasUp && changed.contains(DeConfigGenerator.PERCEIVE)
-                && ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled) {
+                && ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled
+                && isModuleEnabled(app, DeUnitSupervisor.Module.DE_PERCEIVE)) {
             bounceModule(supervisor, DeUnitSupervisor.Module.DE_PERCEIVE);
         }
 
@@ -229,20 +237,23 @@ public final class NativeUnitController {
         // Android v4l2loopback, so consumers find the socket even while
         // no WebRTC session runs (a replay_file config feeds it instead
         // of the camera on the emulator).
-        FrameBusCamera.start(app);
-
         // AN-0200: de_perceive rides the same camera feature - the bus is
         // its frame source, so it starts and stops with it. When the bus
         // is disabled in framebus.config.json there is no source, so the
         // process never starts at all.
-        if (ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled) {
-            supervisor.start(DeUnitSupervisor.Module.DE_PERCEIVE);
-            // AN-0207: de_precland is the second bus consumer - same
-            // start condition as de_perceive.
-            supervisor.start(DeUnitSupervisor.Module.DE_PRECLAND);
-            // AN-0204: de_tracker is the third bus consumer - same
-            // start condition as de_perceive.
-            supervisor.start(DeUnitSupervisor.Module.DE_TRACKER);
+        // AN-0226: the bus only holds the camera while at least one AI
+        // module may run; with all three disabled it stays down and the
+        // torch path keeps the camera. Each module also needs its own
+        // enable + auto-start switches to ride the stack bring-up.
+        final boolean busEnabled =
+                ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled;
+        if (busEnabled && anyBusConsumerEnabled(app)) {
+            FrameBusCamera.start(app);
+        }
+        if (busEnabled) {
+            startAiModuleIfWanted(app, supervisor, DeUnitSupervisor.Module.DE_PERCEIVE);
+            startAiModuleIfWanted(app, supervisor, DeUnitSupervisor.Module.DE_PRECLAND);
+            startAiModuleIfWanted(app, supervisor, DeUnitSupervisor.Module.DE_TRACKER);
         }
 
         // B2: the app-side databus module (capability surface) joins the unit.
@@ -340,6 +351,115 @@ public final class NativeUnitController {
         supervisor.stop(DeUnitSupervisor.Module.DE_MAVLINK);
         ap.andruav_ap.communication.NativeUnitMirror.clearOwnUdpProxy();
         Log.i(TAG, "native stack stop requested");
+    }
+
+    /**
+     * AN-0226: the AI tab's ENABLE switch - the module's license to run.
+     * de_comm and de_mavlink are not gated (they are the stack itself),
+     * so they read enabled always. Default true: a unit that never opened
+     * the tab behaves exactly like before.
+     */
+    public static boolean isModuleEnabled(final Context context,
+                                          final DeUnitSupervisor.Module module) {
+        if (!isAiModule(module)) {
+            return true;
+        }
+        return modulePrefs(context.getApplicationContext())
+                .getBoolean(modulePrefKey(module, KEY_MODULE_SUFFIX_ENABLE), true);
+    }
+
+    /**
+     * AN-0226: the AI tab's AUTO-START switch - the module rides the
+     * native-stack bring-up. An enabled module with auto-start off is
+     * only started on demand (a flag flip through DeConfigSync, a config
+     * restart), never automatically. Default true.
+     */
+    public static boolean isModuleAutoStart(final Context context,
+                                            final DeUnitSupervisor.Module module) {
+        if (!isAiModule(module)) {
+            return true;
+        }
+        return modulePrefs(context.getApplicationContext())
+                .getBoolean(modulePrefKey(module, KEY_MODULE_SUFFIX_AUTOSTART), true);
+    }
+
+    /** The ENABLE write path the AI tab uses: persist, stop a running
+     *  module on disable, then keep the frame bus in step. Enabling is
+     *  deferred - the module joins on the next stack start (or on a
+     *  web-driven auto-start flip handled by DeConfigSync). */
+    public static void applyModuleEnabled(final Context context,
+                                          final DeUnitSupervisor.Module module,
+                                          final boolean enabled) {
+        final Context app = context.getApplicationContext();
+        modulePrefs(app).edit()
+                .putBoolean(modulePrefKey(module, KEY_MODULE_SUFFIX_ENABLE), enabled)
+                .apply();
+        if (!enabled) {
+            DeUnitSupervisor.get().stop(module);
+        }
+        syncFrameBusConsumers(app);
+    }
+
+    /** The AUTO-START write path - persist only; DeConfigSync sees the
+     *  pref write and starts a stopped enabled module live. */
+    public static void applyModuleAutoStart(final Context context,
+                                            final DeUnitSupervisor.Module module,
+                                            final boolean autoStart) {
+        modulePrefs(context.getApplicationContext()).edit()
+                .putBoolean(modulePrefKey(module, KEY_MODULE_SUFFIX_AUTOSTART), autoStart)
+                .apply();
+    }
+
+    /** True while at least one AI module is enabled - the frame bus only
+     *  runs then, so a fully disabled set releases the camera. */
+    public static boolean anyBusConsumerEnabled(final Context context) {
+        final Context app = context.getApplicationContext();
+        return isModuleEnabled(app, DeUnitSupervisor.Module.DE_PERCEIVE)
+                || isModuleEnabled(app, DeUnitSupervisor.Module.DE_PRECLAND)
+                || isModuleEnabled(app, DeUnitSupervisor.Module.DE_TRACKER);
+    }
+
+    /**
+     * AN-0226: keep the frame bus in step with the enabled set while the
+     * stack runs - stop it (releasing the camera for the torch) once the
+     * last consumer is disabled, bring it back when one is re-enabled.
+     * A no-op while the stack is down; the bring-up decides then.
+     */
+    public static void syncFrameBusConsumers(final Context context) {
+        final Context app = context.getApplicationContext();
+        if (!isNativeStackActive()) {
+            return;
+        }
+        if (ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled
+                && anyBusConsumerEnabled(app)) {
+            FrameBusCamera.start(app);
+        } else {
+            FrameBusCamera.stop();
+        }
+    }
+
+    /** The three frame-bus consumers the AI tab governs. */
+    public static boolean isAiModule(final DeUnitSupervisor.Module module) {
+        return module == DeUnitSupervisor.Module.DE_PERCEIVE
+                || module == DeUnitSupervisor.Module.DE_PRECLAND
+                || module == DeUnitSupervisor.Module.DE_TRACKER;
+    }
+
+    private static void startAiModuleIfWanted(final Context app,
+                                              final DeUnitSupervisor supervisor,
+                                              final DeUnitSupervisor.Module module) {
+        if (isModuleEnabled(app, module) && isModuleAutoStart(app, module)) {
+            supervisor.start(module);
+        }
+    }
+
+    private static android.content.SharedPreferences modulePrefs(final Context app) {
+        return app.getSharedPreferences(Preference.PREFS_COUNT, Context.MODE_PRIVATE);
+    }
+
+    private static String modulePrefKey(final DeUnitSupervisor.Module module,
+                                        final String suffix) {
+        return module.name().toLowerCase(java.util.Locale.US) + suffix;
     }
 
     /**

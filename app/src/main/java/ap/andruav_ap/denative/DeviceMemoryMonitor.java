@@ -179,6 +179,11 @@ public final class DeviceMemoryMonitor {
         }
         final DeUnitSupervisor supervisor = DeUnitSupervisor.get();
         for (final DeUnitSupervisor.Module module : new ArrayList<>(m_shed)) {
+            // AN-0226: a module disabled while shed stays down - a
+            // disabled module never restarts.
+            if (!NativeUnitController.isModuleEnabled(m_context, module)) {
+                continue;
+            }
             Log.i(TAG, "memory recovered - restarting " + module);
             supervisor.start(module);
         }
