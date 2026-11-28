@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * AN-0128: the SMS surface of the "phone" namespace.
@@ -25,6 +26,12 @@ public class PhoneSmsConfig {
     }
 
     public List<String> keywords = new ArrayList<>();
+    /* WC-0070: keywords is the attach-time advert snapshot. onSmsKeyword
+     * asks keywords_live instead when the app wires one - the same live
+     * prefs the SMS gate reads - so a keyword configured while the
+     * service runs fires its fact instead of dropping. Null keeps the
+     * snapshot behavior (tests, headless use). */
+    public Supplier<List<String>> keywords_live = null;
     public Map<String, String> contacts = new HashMap<>();
     public SmsSender sender = null;
     public int send_limit = 3;

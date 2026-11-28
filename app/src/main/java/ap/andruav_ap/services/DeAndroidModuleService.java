@@ -212,9 +212,17 @@ public class DeAndroidModuleService extends Service {
         // come from the phone settings; the parser's keyword listener
         // below routes matched messages into provider facts.
         final PhoneSmsConfig smsConfig = new PhoneSmsConfig();
-        smsConfig.keywords = SmsKeywords.parse(Preference.getSmsKeywords(this));
+        /* WC-0070: read the SMS keys from the default prefs (null
+         * context) - the file PhoneSmsFragment writes and the SMS gate
+         * reads. The old `this` read RCMOBILE_FPV, so a keyword the gate
+         * matched could be missing here and the fact dropped. keywords_live
+         * re-parses the same live source on every SMS so a keyword
+         * configured while the service runs fires at once. */
+        smsConfig.keywords = SmsKeywords.parse(Preference.getSmsKeywords(null));
+        smsConfig.keywords_live =
+                () -> SmsKeywords.parse(Preference.getSmsKeywords(null));
         smsConfig.contacts = SmsKeywords.contactBook(
-                Preference.getSmsAllowedContacts(this));
+                Preference.getSmsAllowedContacts(null));
         smsConfig.sender = (number, text) -> SMS.sendSMS(number, text);
         // AN-0208: the screen landing target joins the same provider as
         // the show_marker/hide_marker actions - a real display, wired

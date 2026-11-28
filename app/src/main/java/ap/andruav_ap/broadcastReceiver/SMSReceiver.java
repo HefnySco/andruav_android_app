@@ -10,15 +10,32 @@ import android.util.Log;
 
 import com.andruav.AndruavEngine;
 
+import ap.andruav_ap.BuildConfig;
 import ap.andruav_ap.communication.telemetry.AndruavSMSClientParser;
 import ap.andruavmiddlelibrary.preference.Preference;
 
 public class SMSReceiver extends BroadcastReceiver {
 
     private static final String TAG = "SMSReceiver";
+    /* WC-0070: debug builds accept a plain custom action carrying
+     * sender + body extras - lab rigs cannot forge the protected
+     * SMS_RECEIVED broadcast on a real phone (am broadcast gets a
+     * SecurityException, and no adb path delivers a PDU). The extras
+     * run the same executeCommand path a real text takes: allow-list,
+     * PIN, max-age and the keyword fact all apply. Release builds
+     * never see this action. */
+    private static final String ACTION_SMS_INJECT = "ap.andruav_ap.SMS_INJECT";
     private static final AndruavSMSClientParser andruavSMSClientParser = new AndruavSMSClientParser();
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (BuildConfig.DEBUG
+                && ACTION_SMS_INJECT.equals(intent.getAction())) {
+            andruavSMSClientParser.executeCommand(
+                    intent.getStringExtra("sender"),
+                    intent.getStringExtra("body"));
+            return;
+        }
+
         if (!Preference.isSMSRXEnabled(null))
         {
             return ; // ModuleFeatures is disabled by user.

@@ -70,10 +70,11 @@ public class PhoneSmsTriggerTest {
         }
     }
 
-    /*** Records fired facts (ns.event name + payload). */
+    /*** Records fired facts (ns.event name + payload) and advert refreshes. */
     private static class FakeHost extends CapabilityHost {
         final List<String> names = new ArrayList<>();
         final List<JSONObject> payloads = new ArrayList<>();
+        int refreshes = 0;
 
         FakeHost() { super(null, null); }
 
@@ -83,15 +84,23 @@ public class PhoneSmsTriggerTest {
             payloads.add(payload);
             return "test-nonce";
         }
+
+        @Override
+        public boolean refreshAdverts() {
+            refreshes++;
+            return true;
+        }
     }
 
     private AndruavSMSClientParser mParser;
     private PhoneProvider mProvider;
+    private PhoneSmsConfig mSms;
     private FakeHost mHost;
     private FakeBoard mBoard;
     private FakeLog mLog;
     private final List<String[]> mSmsSent = new ArrayList<>();
     private long mMaxAgeS = AndruavSMSClientParser.DEFAULT_MAX_AGE_S;
+    private String mGateKeywords = "go, abort, rtl";
 
     private void setGate(final List<String> contacts) {
         AndruavSMSClientParser.setGateConfigProvider(
@@ -99,7 +108,7 @@ public class PhoneSmsTriggerTest {
                     @Override public List<String> contacts() { return contacts; }
                     @Override public String pin() { return PIN; }
                     @Override public List<String> keywords() {
-                        return SmsKeywords.parse("go, abort, rtl");
+                        return SmsKeywords.parse(mGateKeywords);
                     }
                     @Override public long maxAgeS() { return mMaxAgeS; }
                 });
@@ -119,10 +128,11 @@ public class PhoneSmsTriggerTest {
                 (n, m) -> mSmsSent.add(new String[]{n, m}));
         AndruavSMSClientParser.resetPinFailures();
         mMaxAgeS = AndruavSMSClientParser.DEFAULT_MAX_AGE_S;
+        mGateKeywords = "go, abort, rtl";
 
-        final PhoneSmsConfig sms = new PhoneSmsConfig();
-        sms.keywords.addAll(SmsKeywords.parse("go, abort, rtl"));
-        mProvider = new PhoneProvider(PhoneHealthConfig.defaults(), null, sms);
+        mSms = new PhoneSmsConfig();
+        mSms.keywords.addAll(SmsKeywords.parse("go, abort, rtl"));
+        mProvider = new PhoneProvider(PhoneHealthConfig.defaults(), null, mSms);
         mHost = new FakeHost();
         mProvider.attach(mHost);
         AndruavSMSClientParser.setKeywordFactListener(
@@ -204,6 +214,34 @@ public class PhoneSmsTriggerTest {
             if (line.contains("dropped")) dropLogged = true;
         }
         assertTrue(dropLogged);
+        assertEquals(1, mSmsSent.size());
+        assertEquals(MOM_NUMBER, mSmsSent.get(0)[0]);
+    }
+
+    /* WC-0070: the production bug - the user configured a keyword while
+     * the service ran. The gate (live prefs) matched it but the
+     * provider's start snapshot did not, and the fact was dropped with
+     * "no provider attached". With keywords_live wired the fact fires
+     * and the keyword joins the advert snapshot. */
+    @Test
+    public void keywordConfiguredAfterStartFiresViaLiveSource() {
+        mGateKeywords = "go, abort, rtl, night";   // gate sees the new keyword
+        mSms.keywords_live = () -> SmsKeywords.parse("go, abort, rtl, night");
+        exec(MOM_NUMBER, "ATT:NIGHT:" + PIN, System.currentTimeMillis());
+        assertEquals(1, mHost.names.size());
+        assertEquals("phone.sms_night.received", mHost.names.get(0));
+        // the fired keyword joins the advert snapshot and republishes
+        assertTrue(mSms.keywords.contains("night"));
+        assertEquals(1, mHost.refreshes);
+    }
+
+    @Test
+    public void liveSourceWithoutTheKeywordStillDrops() {
+        // the live source no longer lists "go" (deleted after the gate
+        // matched it) - the provider refuses and the sender is told
+        mSms.keywords_live = () -> SmsKeywords.parse("abort");
+        exec(MOM_NUMBER, "ATT:GO:" + PIN, System.currentTimeMillis());
+        assertTrue(mHost.names.isEmpty());
         assertEquals(1, mSmsSent.size());
         assertEquals(MOM_NUMBER, mSmsSent.get(0)[0]);
     }

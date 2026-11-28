@@ -530,8 +530,17 @@ public class PhoneProvider implements DeCapabilityProvider {
      */
     public boolean onSmsKeyword(final String keyword, final String contact,
                                 final long age_s) {
-        if (m_sms == null || keyword == null
-                || !m_sms.keywords.contains(keyword)) {
+        if (m_sms == null || keyword == null) {
+            return false;
+        }
+        /* WC-0070: the SMS gate matched this keyword against the live
+         * prefs; the snapshot check used to re-decide against the
+         * attach-time list and drop the fact ("no provider attached")
+         * whenever the two diverged. Ask the live source when the app
+         * wires one; fall back to the snapshot otherwise. */
+        final List<String> live = (m_sms.keywords_live != null)
+                ? m_sms.keywords_live.get() : m_sms.keywords;
+        if (live == null || !live.contains(keyword)) {
             return false;
         }
         final CapabilityHost host;
@@ -543,6 +552,13 @@ public class PhoneProvider implements DeCapabilityProvider {
             host.fireEvent(NS, "sms_" + keyword + ".received",
                     _kv("contact", contact == null ? "" : contact,
                             "age_s", age_s));
+            /* a keyword that arrived after the start snapshot fires its
+             * fact and joins the advert - the capability surface stays
+             * honest about what can fire */
+            if (!m_sms.keywords.contains(keyword)) {
+                m_sms.keywords.add(keyword);
+                host.refreshAdverts();
+            }
         } catch (RuntimeException e) {
             // a dead bus socket must not kill the SMS receive path -
             // report the drop so the sender gets a failure reply
