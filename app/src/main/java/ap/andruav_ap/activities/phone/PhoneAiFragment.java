@@ -3,6 +3,10 @@ package ap.andruav_ap.activities.phone;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -96,7 +100,7 @@ public class PhoneAiFragment extends Fragment {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         final TextView name = new TextView(requireContext());
-        name.setText(moduleName(module));
+        name.setText(friendlyLabel(module));
         name.setTextColor(ThemeColors.get(requireContext(), R.attr.deTextPrimary));
         name.setTextSize(14);
         name.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -172,9 +176,20 @@ public class PhoneAiFragment extends Fragment {
 
     private void onToggle(final DeUnitSupervisor.Module module, final String kind,
                           final TextView toggle) {
+        // AN-0227: a disabled module can never auto-start - the toggle is
+        // visual-only then, so the press is refused
+        if ("autostart".equals(kind)
+                && !NativeUnitController.isModuleEnabled(requireContext(), module)) {
+            return;
+        }
         final boolean on = !readSwitch(module, kind);
         if ("enable".equals(kind)) {
             NativeUnitController.applyModuleEnabled(requireContext(), module, on);
+            if (!on) {
+                // AN-0227: one press, two effects - ENABLE off also forces
+                // AUTO-START off; re-enabling does not turn it back on
+                NativeUnitController.applyModuleAutoStart(requireContext(), module, false);
+            }
         } else {
             NativeUnitController.applyModuleAutoStart(requireContext(), module, on);
         }
@@ -224,11 +239,42 @@ public class PhoneAiFragment extends Fragment {
         if (autostart != null) {
             applyToggle(autostart,
                     NativeUnitController.isModuleAutoStart(requireContext(), module));
+            autostart.setAlpha(enabled ? 1.0f : 0.35f);
         }
     }
 
     private static String moduleName(final DeUnitSupervisor.Module module) {
         return module.name().toLowerCase(java.util.Locale.US);
+    }
+
+    /** AN-0227: friendly name with the technical name in grey -
+     *  "Tracker (de_tracker)". Built as a spannable so the header stays
+     *  one TextView. */
+    private CharSequence friendlyLabel(final DeUnitSupervisor.Module module) {
+        final String friendly;
+        switch (module) {
+            case DE_PERCEIVE:
+                friendly = "Perception";
+                break;
+            case DE_PRECLAND:
+                friendly = "Precision Landing";
+                break;
+            case DE_TRACKER:
+                friendly = "Tracker";
+                break;
+            default:
+                friendly = moduleName(module);
+                break;
+        }
+        final String full = friendly + " (" + moduleName(module) + ")";
+        final SpannableString span = new SpannableString(full);
+        final int dim = ThemeColors.get(requireContext(), R.attr.deTextDim);
+        final int start = friendly.length() + 1;
+        span.setSpan(new ForegroundColorSpan(dim), start, full.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        span.setSpan(new RelativeSizeSpan(0.82f), start, full.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return span;
     }
 
     private int dp(final int value) {
