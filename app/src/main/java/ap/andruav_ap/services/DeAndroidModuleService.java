@@ -250,11 +250,14 @@ public class DeAndroidModuleService extends Service {
         providers.add(cameraProvider);
         // "microphone" + "speaker" namespaces: the VC-7/VC-8 voice-chat
         // adverts - the audio itself rides the WebRTC stream
-        // PeerConnectionManager owns, gated on the mic track existing
-        // (DE-0199: the permission alone advertises a mic that cannot
-        // capture) and its speaker-mute flag (speaker mute/unmute).
+        // PeerConnectionManager owns. AN-0234 creates the mic track lazily
+        // when a GCS dials channel=mic, so a granted RECORD_AUDIO permission
+        // is enough for the mic advert; the track-ready hook still refreshes
+        // the advert set after a late grant.
         final PhoneAudioModule phoneAudioModule = new PhoneAudioModule(
-                PeerConnectionManager::microphoneTrackReady,
+                () -> PeerConnectionManager.microphoneTrackReady()
+                        || (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                            == android.content.pm.PackageManager.PERMISSION_GRANTED),
                 new PhoneAudioModule.Speaker() {
                     @Override
                     public void setMuted(final boolean muted) {

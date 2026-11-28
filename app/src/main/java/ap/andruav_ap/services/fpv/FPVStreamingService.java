@@ -74,6 +74,8 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
      */
     // AN-0114: shared "DroneEngage unit" notification id
     private static final int FOREGROUND_ID = ap.andruav_ap.Notification.UNIT_NOTIFICATION_ID;
+    public static final String EXTRA_AUDIO_ONLY = "ap.andruav_ap.extra.AUDIO_ONLY";
+    private static final long AUDIO_ONLY_IDLE_STOP_MS = 10_000;
 
     private final Handler mHandle = new Handler(Looper.getMainLooper());
 
@@ -125,13 +127,15 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
     public int onStartCommand(Intent intent, int flags, int startId) {
         // Must promote to foreground with the camera/microphone type before touching the camera -
         // required ordering on API 34.
-        promoteToForeground();
+        final boolean audioOnly = (intent != null)
+                && intent.getBooleanExtra(EXTRA_AUDIO_ONLY, false);
+        promoteToForeground(audioOnly);
         acquireWakeLock();
-        initRTC();
+        initRTC(audioOnly);
         return START_STICKY;
     }
 
-    private void promoteToForeground() {
+    private void promoteToForeground(final boolean audioOnly) {
         android.app.Notification notification = new NotificationCompat.Builder(this, ap.andruav_ap.Notification.UNIT_CHANNEL_ID)
                 .setContentTitle("DroneEngage unit")
                 .setContentText("Streaming camera")
@@ -146,20 +150,15 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
             // runtime permission so a START_STICKY restart after a partial revocation doesn't
             // crash; fall back to the untyped overload when no type permission is held.
             //
-            // Deliberately never requests FOREGROUND_SERVICE_TYPE_MICROPHONE: this service (via
-            // PeerConnectionManager) never creates an audio source/track, only video - it just
-            // happens that RECORD_AUDIO is a declared/grantable permission for other app features.
-            // Requesting the microphone FGS type anyway hit a confirmed crash in the field: Android
-            // rejected it with "the app must be in the eligible state" (a foreground-activity
-            // requirement independent of holding RECORD_AUDIO), and - worse - once that typed
-            // startForeground() call is rejected, the untyped fallback call in the catch block
-            // below can *also* throw SecurityException on the same onStartCommand cycle, which is
-            // uncaught and crashes the whole process. Since the type is never actually needed,
-            // the fix is to simply never request it, not to catch harder.
-            int type = 0;
+            int cameraType = 0;
             if (checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+                cameraType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
             }
+            int microphoneType = 0;
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                microphoneType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
+            final int type = (audioOnly ? 0 : cameraType) | microphoneType;
             try {
                 if (type != 0) {
                     startForeground(FOREGROUND_ID, notification, type);
@@ -169,7 +168,11 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
             } catch (SecurityException e) {
                 AndruavEngine.log().logException("fpv_fgs", e);
                 try {
-                    startForeground(FOREGROUND_ID, notification);
+                    if (!audioOnly && (cameraType != 0) && (type != cameraType)) {
+                        startForeground(FOREGROUND_ID, notification, cameraType);
+                    } else {
+                        startForeground(FOREGROUND_ID, notification);
+                    }
                 } catch (SecurityException e2) {
                     // Both the typed and untyped calls were rejected (e.g. background-start
                     // restriction with no eligible exemption). Give up on this start rather than
@@ -201,8 +204,22 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
         mWakeLock = null;
     }
 
-    private void initRTC() {
-        if (mPeerConnectionManager != null) return;
+    private void initRTC(final boolean audioOnly) {
+        final String streamChannel = CameraController.getInstance().streamChannelKey();
+        final String videoChannel = (streamChannel != null) ? streamChannel : AndruavSettings.andruavWe7daBase.PartyID;
+
+        if (mPeerConnectionManager != null) {
+            if (!audioOnly && mPeerConnectionManager.isAudioOnly()) {
+                promoteToForeground(false);
+                if (mPeerConnectionManager.ensureVideoCapture(videoChannel, this)) {
+                    CameraController.getInstance().attachStreamingLink(this);
+                } else {
+                    PanicFacade.cannotStartCamera();
+                    Voting.onCameraIssue();
+                }
+            }
+            return;
+        }
 
         ContextUtils.initialize(AndruavEngine.AppContext);
 
@@ -212,9 +229,9 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
         // "id"), so the channel the GCS dials equals the video track id.
         // Falls back to the PartyID - the pre-F4 published id - when the
         // camera surface has no channels.
-        final String streamChannel = CameraController.getInstance().streamChannelKey();
-        final boolean res = mPeerConnectionManager.init(this, this, this, null, true,
-                (streamChannel != null) ? streamChannel : AndruavSettings.andruavWe7daBase.PartyID);
+        final boolean res = audioOnly
+                ? mPeerConnectionManager.initAudioOnly(this, this, AndruavSettings.andruavWe7daBase.PartyID)
+                : mPeerConnectionManager.init(this, this, this, null, true, videoChannel);
         if (!res) {
             PanicFacade.cannotStartCamera();
             Voting.onCameraIssue();
@@ -228,7 +245,21 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
         if (mCurrentRenderer != null) {
             mPeerConnectionManager.attachLocalRenderer(mCurrentRenderer);
         }
-        CameraController.getInstance().attachStreamingLink(this);
+        if (!audioOnly) {
+            CameraController.getInstance().attachStreamingLink(this);
+        } else {
+            scheduleAudioOnlyIdleStop();
+        }
+    }
+
+    private void scheduleAudioOnlyIdleStop() {
+        mHandle.postDelayed(() -> {
+            if ((mPeerConnectionManager != null)
+                    && mPeerConnectionManager.isAudioOnly()
+                    && !mPeerConnectionManager.hasActivePeers()) {
+                stopStreamingAndSelf();
+            }
+        }, AUDIO_ONLY_IDLE_STOP_MS);
     }
 
     public PeerConnectionManager getPeerConnectionManager() {
@@ -389,6 +420,13 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
         // that pending removal so hasActivePeers() below reflects the post-hangup peer count.
         mHandle.post(() -> {
             AndruavSettings.mVideoRequests.remove(peer.getConnectedPeer().PartyID);
+            if ((mPeerConnectionManager != null)
+                    && mPeerConnectionManager.isAudioOnly()) {
+                // Peer removal runs on the signaling thread, so this main-thread callback can
+                // run before hasActivePeers() changes. Re-check after the normal idle delay.
+                scheduleAudioOnlyIdleStop();
+                return;
+            }
 
             // The browser's own "close" button drives this via the WebRTC hangup signal, not the
             // RemoteCommand_STREAMVIDEO Act:false path (mVideoRequests is only ever populated by
@@ -536,7 +574,7 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
 
     @Override
     public boolean isCapturing() {
-        return mPeerConnectionManager != null;
+        return (mPeerConnectionManager != null) && !mPeerConnectionManager.isAudioOnly();
     }
 
     @Override

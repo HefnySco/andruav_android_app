@@ -19,9 +19,9 @@ import de.databus.caps.DeCapabilityProvider;
  * <ul>
  * <li>ns=microphone (VC-7): the audio is the mic track
  * PeerConnectionManager puts on the WebRTC local media stream; a GCS
- * dialing channel=mic receives it. DE-0199: advertised only once the
- * track exists - the permission alone advertises a mic that cannot
- * capture.</li>
+ * dialing channel=mic receives it. The Mic interface owns the advert
+ * gate - Android now grants it when the permission can create the track
+ * lazily on the first dial.</li>
  * <li>ns=speaker (VC-8): a GCS dialing channel=spk sends its mic audio;
  * the remote track plays on the phone speaker once enabled in
  * PeerConnectionManager.onAddRemoteStream. mute/unmute invokes reach
@@ -45,7 +45,7 @@ public final class PhoneAudioModule implements DeCapabilityProvider {
 
     /** The app's microphone surface. */
     public interface Mic {
-        /** DE-0199: true once the WebRTC mic track exists, not just on grant. */
+        /** True when a channel=mic dial can capture audio. */
         boolean usable();
     }
 

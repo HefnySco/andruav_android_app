@@ -126,6 +126,7 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
     private VideoSource localVideoSource;
     private boolean     videoSourceStopped = true;
     private VideoTrack localVideoTrack;
+    private boolean mAudioOnly = false;
     private MediaStream mediaStream;
     // VC-7 voice chat: present only while RECORD_AUDIO is granted at init -
     // the local stream then carries the mic on every dial (channel=mic too).
@@ -206,6 +207,18 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
 
     public boolean init (final Context context, final IRTCListener irtcListener, final VideoSink externalVideoSink , final SurfaceViewRenderer surfaceViewRenderer, final boolean displayLocal, final String channelName)
     {
+        return initInternal(context, irtcListener, externalVideoSink, surfaceViewRenderer, displayLocal, channelName, true);
+    }
+
+
+    public boolean initAudioOnly (final Context context, final IRTCListener irtcListener, final String channelName)
+    {
+        return initInternal(context, irtcListener, null, null, false, channelName, false);
+    }
+
+
+    private boolean initInternal (final Context context, final IRTCListener irtcListener, final VideoSink externalVideoSink , final SurfaceViewRenderer surfaceViewRenderer, final boolean displayLocal, final String channelName, final boolean videoEnabled)
+    {
 
         try {
             Me = this;
@@ -213,6 +226,7 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
             mDisplayLocal = displayLocal;
             mExternalVideoSink = externalVideoSink;
             mContext = context;
+            mAudioOnly = !videoEnabled;
 
             AndruavSettings.videoCameraRotationDegree = 0;
 
@@ -231,59 +245,16 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
                 attachLocalRenderer(surfaceViewRenderer);
             }
 
-            mVideoCapturerSurfaceTextureHelper =
-                    SurfaceTextureHelper.create("CVTTX", eglBaseTX.getEglBaseContext());
             createPeerConnectionFactoryInternal (context);
 
             CameraID = channelName;
-
-            {
-                // The capturing phone is rigidly mounted (e.g. on a drone) and always forced to
-                // landscape - it never physically rotates. Freeze the capture rotation to match,
-                // instead of letting WebRTC query the live WindowManager rotation, which flips to
-                // portrait while this Activity is minimized into Picture-in-Picture (its window
-                // briefly stops being the system's "foreground orientation owner"), visibly
-                // rotating both the local preview and the outgoing stream by 90 degrees.
-
-                // Returns the number of cams & front/back face device name
-                capturer = createVideoCapturer();
-
-                if (capturer == null) {
-                    return false;
-                }
-
-                ((AndruavCameraControl) capturer).setFixedOrientationDegrees(90);
-
-                // First create a Video Source, then we can make a Video Track
-                localVideoSource = pcFactory.createVideoSource(false);
-
-                capturer.initialize(mVideoCapturerSurfaceTextureHelper, context, localVideoSource.getCapturerObserver());
-                mCamSessionStartMs = SystemClock.elapsedRealtime();
-                mCamFirstFrameLogged = false;
-                mCamFreezeCount = 0;
-                mCamEncoderErrorCount = 0;
-                capturer.startCapture(mCaptureWidth, mCaptureHeight, mCaptureFps);
-                mCapturing = true;
-            }
 
             // We start out with an emptly MediaStream object, created with help from our PeerConnectionFactory
             //  Note that LOCAL_MEDIA_STREAM_ID can be any string
             mediaStream = pcFactory.createLocalMediaStream(LOCAL_MEDIA_STREAM_ID+ System.currentTimeMillis());
 
-            {
-                // Now we can add our tracks.
-                // The track id must equal the published camera entry's "id" -
-                // the channel the GCS dials (webclient drops received tracks
-                // whose id differs from the dialed one on Chrome).
-                localVideoTrack = pcFactory.createVideoTrack(channelName, localVideoSource);
-                mediaStream.addTrack(localVideoTrack);
-                // Added exactly once for the life of the track: local preview attach/detach only
-                // ever changes mLocalPreviewSink, it never touches this sink registration, so
-                // capture/publish keeps running whether or not a renderer is currently attached.
-               localVideoTrack.addSink(videoFrame -> {
-                    if (mLocalPreviewSink != null) mLocalPreviewSink.onFrame(videoFrame);
-                    mExternalVideoSink.onFrame(videoFrame);
-                });
+            if (videoEnabled && !ensureVideoCapture(channelName, externalVideoSink)) {
+                return false;
             }
 
             // Voice chat (VC-7): with RECORD_AUDIO granted the local stream also carries the
@@ -328,6 +299,97 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
             return false;
         }
 
+    }
+
+
+    public synchronized boolean ensureVideoCapture (final String channelName, final VideoSink externalVideoSink)
+    {
+        if (localVideoTrack != null) {
+            mAudioOnly = false;
+            return true;
+        }
+        if ((mediaStream == null) || (pcFactory == null) || (mContext == null)) return false;
+        if (externalVideoSink != null) {
+            mExternalVideoSink = externalVideoSink;
+        }
+
+        try {
+            if (mVideoCapturerSurfaceTextureHelper == null) {
+                mVideoCapturerSurfaceTextureHelper =
+                        SurfaceTextureHelper.create("CVTTX", eglBaseTX.getEglBaseContext());
+            }
+
+            // The capturing phone is rigidly mounted (e.g. on a drone) and always forced to
+            // landscape - it never physically rotates. Freeze the capture rotation to match,
+            // instead of letting WebRTC query the live WindowManager rotation, which flips to
+            // portrait while this Activity is minimized into Picture-in-Picture (its window
+            // briefly stops being the system's "foreground orientation owner"), visibly
+            // rotating both the local preview and the outgoing stream by 90 degrees.
+
+            // Returns the number of cams & front/back face device name
+            capturer = createVideoCapturer();
+
+            if (capturer == null) {
+                return false;
+            }
+
+            ((AndruavCameraControl) capturer).setFixedOrientationDegrees(90);
+
+            // First create a Video Source, then we can make a Video Track
+            localVideoSource = pcFactory.createVideoSource(false);
+
+            capturer.initialize(mVideoCapturerSurfaceTextureHelper, mContext, localVideoSource.getCapturerObserver());
+            mCamSessionStartMs = SystemClock.elapsedRealtime();
+            mCamFirstFrameLogged = false;
+            mCamFreezeCount = 0;
+            mCamEncoderErrorCount = 0;
+            capturer.startCapture(mCaptureWidth, mCaptureHeight, mCaptureFps);
+            mCapturing = true;
+
+            // Now we can add our tracks.
+            // The track id must equal the published camera entry's "id" -
+            // the channel the GCS dials (webclient drops received tracks
+            // whose id differs from the dialed one on Chrome).
+            localVideoTrack = pcFactory.createVideoTrack(channelName, localVideoSource);
+            mediaStream.addTrack(localVideoTrack);
+            // Added exactly once for the life of the track: local preview attach/detach only
+            // ever changes mLocalPreviewSink, it never touches this sink registration, so
+            // capture/publish keeps running whether or not a renderer is currently attached.
+            localVideoTrack.addSink(videoFrame -> {
+                if (mLocalPreviewSink != null) mLocalPreviewSink.onFrame(videoFrame);
+                if (mExternalVideoSink != null) mExternalVideoSink.onFrame(videoFrame);
+            });
+
+            CameraID = channelName;
+            mAudioOnly = false;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            mCapturing = false;
+            if (capturer != null) {
+                try {
+                    capturer.stopCapture();
+                } catch (Exception ignored) { }
+                try {
+                    capturer.dispose();
+                } catch (Exception ignored) { }
+                capturer = null;
+            }
+            if (localVideoSource != null) {
+                localVideoSource.dispose();
+                localVideoSource = null;
+            }
+            localVideoTrack = null;
+            AndruavEngine.log().logException("rtc-video-init", ex);
+            return false;
+        }
+    }
+
+
+    public boolean isAudioOnly ()
+    {
+        return mAudioOnly;
     }
 
 
@@ -819,8 +881,9 @@ public class PeerConnectionManager implements AndruavCameraControl.Listener, Cap
                     //mediaStream.dispose();
                     //mediaStream = null;
                     //localVideoTrack.dispose();//.removeRenderer(localVideoSource);
-                    mediaStream = null;
+                    localVideoTrack = null;
                 }
+                mediaStream = null;
             }
 
             stopLocalVideoSource();

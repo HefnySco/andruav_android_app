@@ -169,15 +169,15 @@ public class AndruavPeerConnectionClientClient extends PeerConnectionClientBase 
 
 
     public AndruavPeerConnectionClientClient(final PeerConnectionFactory pcFactory , final PnSignalingParams signalingParams, final PnRTCListener rtcListener){
-        if (!EventBus.getDefault().isRegistered(this)) {
-            EventBus.getDefault().register(this);
-        }
         this.signalingParams = signalingParams;
         this.mRtcListener = rtcListener;
         this.pcFactory = pcFactory;
         this.peers = new ConcurrentHashMap<String, PnPeer>();
         init();
         initHandler();
+        if (!EventBus.getDefault().isRegistered(this)) {
+            EventBus.getDefault().register(this);
+        }
     }
 
 

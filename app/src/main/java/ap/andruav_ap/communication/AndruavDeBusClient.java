@@ -8,8 +8,10 @@ import com.andruav.event.networkEvent.EventSocketState;
 import com.andruav.protocol.commands.ProtocolHeaders;
 import com.andruav.protocol.commands.binaryMessages.AndruavBinary_2MR;
 import com.andruav.protocol.commands.textMessages.AndruavMessage_ID;
+import com.andruav.protocol.commands.textMessages.AndruavMessage_Signaling;
 import com.andruav.protocol.commands.textMessages.Andruav_2MR;
 import com.andruav.protocol.communication.websocket.AndruavWSClientBase;
+import com.andruav.uavos.modules.UAVOSHelper;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -18,6 +20,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executor;
 
+import ap.andruav_ap.App;
 import ap.andruav_ap.denative.GnssInjectStatus;
 import ap.andruav_ap.guiEvent.GUIEvent_CommLineChanged;
 import ap.andruav_ap.guiEvent.GUIEvent_GnssInjectStatus;
@@ -127,6 +130,34 @@ public class AndruavDeBusClient extends AndruavWSClientBase implements CModule.O
             setSocketState(SOCKETSTATE_CONNECTED);
             setSocketAction(SOCKETACTION_NONE);
         }
+    }
+
+
+    @Override
+    public void Execute(final Andruav_2MR andruav2MR) {
+        startVoiceServiceOnVoiceJoin(andruav2MR);
+        super.Execute(andruav2MR);
+    }
+
+    private void startVoiceServiceOnVoiceJoin(final Andruav_2MR andruav2MR) {
+        try {
+            if ((andruav2MR == null) || !andruav2MR.IsReceived) return;
+            if (!(andruav2MR.andruavMessageBase instanceof AndruavMessage_Signaling)) return;
+
+            final JSONObject signaling = ((AndruavMessage_Signaling) andruav2MR.andruavMessageBase).getJsonResala();
+            if (signaling == null) return;
+            if (!UAVOSHelper.isVoiceChannel(signaling.optString("channel"))) return;
+            final JSONObject packet = signaling.optJSONObject("packet");
+            if ((packet == null) || !packet.optBoolean("joinme", false)) return;
+
+            startVoiceStreamingService();
+        } catch (Exception e) {
+            AndruavEngine.log().logException("voice_start", e);
+        }
+    }
+
+    protected void startVoiceStreamingService() {
+        App.startFPVStreamingServiceForVoice();
     }
 
 

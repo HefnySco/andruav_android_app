@@ -115,7 +115,7 @@ public class VoiceChannelController {
 
         bindQuiet(context);
         if (mBoundService == null) {
-            App.startFPVStreamingService();
+            App.startFPVStreamingServiceForVoice();
             context.bindService(new Intent(context, FPVStreamingService.class),
                     mServiceConnection, Context.BIND_AUTO_CREATE);
         }

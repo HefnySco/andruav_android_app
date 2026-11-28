@@ -599,9 +599,26 @@ public class App  extends MultiDexApplication implements IEventBus, IPreference 
      */
     public static void startFPVStreamingService()
     {
-        if (iFPVStreamingService == null) {
-            iFPVStreamingService = new Intent(App.getAppContext(), FPVStreamingService.class);
-            ContextCompat.startForegroundService(App.getAppContext(), iFPVStreamingService);
+        startFPVStreamingService(false);
+    }
+
+    public static void startFPVStreamingServiceForVoice()
+    {
+        startFPVStreamingService(true);
+    }
+
+    public static void startFPVStreamingService(final boolean audioOnly)
+    {
+        if (audioOnly && (iFPVStreamingService != null)) return;
+        try {
+            final Intent startIntent = new Intent(App.getAppContext(), FPVStreamingService.class);
+            startIntent.putExtra(FPVStreamingService.EXTRA_AUDIO_ONLY, audioOnly);
+            ContextCompat.startForegroundService(App.getAppContext(), startIntent);
+            if (iFPVStreamingService == null) {
+                iFPVStreamingService = startIntent;
+            }
+        } catch (Exception e) {
+            AndruavEngine.log().logException("fpv_service_start", e);
         }
     }
 
