@@ -56,7 +56,8 @@ public final class DeviceMemoryMonitor {
 
     private ScheduledExecutorService m_executor;
     private volatile boolean m_stopped;
-    private int m_level = MemoryPressurePolicy.LEVEL_NORMAL;
+    /** Written on the poll thread, read from the main thread by the gate. */
+    private volatile int m_level = MemoryPressurePolicy.LEVEL_NORMAL;
     private final List<DeUnitSupervisor.Module> m_shed = new ArrayList<>();
     private long m_last_detail_ms;
 
@@ -79,7 +80,7 @@ public final class DeviceMemoryMonitor {
         }
     }
 
-    private void startLocked() {
+    private synchronized void startLocked() {
         m_stopped = false;
         m_level = MemoryPressurePolicy.LEVEL_NORMAL;
         m_shed.clear();
@@ -92,13 +93,41 @@ public final class DeviceMemoryMonitor {
         Log.i(TAG, "device memory monitor started");
     }
 
-    private void stopLocked() {
+    private synchronized void stopLocked() {
         m_stopped = true;
         m_shed.clear();
         if (m_executor != null) {
             m_executor.shutdownNow();
             m_executor = null;
         }
+    }
+
+    /**
+     * DE-0334: is this module kept down for memory right now - sitting
+     * in the shed list, or the level still CRITICAL? When it is, the
+     * module also joins the shed list (idempotent), so a recovery to
+     * NORMAL still restarts it. DeConfigSync asks this when its queued
+     * restart START fires: the START then drops instead of resurrecting
+     * a shed module. Returns false while the monitor is off.
+     */
+    public static boolean holdIfShed(final DeUnitSupervisor.Module module) {
+        final DeviceMemoryMonitor monitor;
+        synchronized (DeviceMemoryMonitor.class) {
+            monitor = s_instance;
+        }
+        return monitor != null && monitor._hold_if_shed(module);
+    }
+
+    private synchronized boolean _hold_if_shed(final DeUnitSupervisor.Module module) {
+        if (m_stopped
+                || (m_level != MemoryPressurePolicy.LEVEL_CRITICAL
+                        && !m_shed.contains(module))) {
+            return false;
+        }
+        if (!m_shed.contains(module)) {
+            m_shed.add(module);
+        }
+        return true;
     }
 
     // ------------------------------------------------------------- poll
@@ -160,20 +189,22 @@ public final class DeviceMemoryMonitor {
      * the kernel picks us. Only modules that were running are shed, so a
      * module the user had off is never resurrected on recovery.
      */
-    private void _shed_modules() {
+    private synchronized void _shed_modules() {
         final DeUnitSupervisor supervisor = DeUnitSupervisor.get();
         for (final DeUnitSupervisor.Module module : SHED_ORDER) {
             if (supervisor.getState(module) != DeUnitSupervisor.State.RUNNING) {
                 continue;
             }
             Log.w(TAG, "memory critical - stopping " + module);
-            m_shed.add(module);
+            if (!m_shed.contains(module)) {
+                m_shed.add(module);
+            }
             supervisor.stop(module);
         }
     }
 
     /** Restart exactly the modules this monitor shed, on recovery to NORMAL. */
-    private void _restore_modules() {
+    private synchronized void _restore_modules() {
         if (m_shed.isEmpty()) {
             return;
         }

@@ -5,6 +5,8 @@ import org.junit.Test;
 import ap.andruav.denative.DeUnitSupervisor;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 /**
  * DE-0333: the live flag-transition decision DeConfigSync applies when a
@@ -12,6 +14,9 @@ import static org.junit.Assert.assertEquals;
  * module; AUTO-START off->on starts a stopped enabled one; ENABLE
  * off->on alone never starts - the module joins the next stack
  * bring-up.
+ *
+ * DE-0334: the restart-START gate decision - a queued START must not
+ * resurrect a module the memory monitor keeps shed.
  */
 public class DeConfigSyncTest {
 
@@ -88,5 +93,39 @@ public class DeConfigSyncTest {
         // path too
         assertEquals(DeConfigSync.FlagAction.START,
                 transition(false, false, true, true, STOP));
+    }
+
+    private static boolean blocked(
+            final boolean frameBusOn, final boolean enabled, final boolean shed) {
+        return DeConfigSync.startBlocked(frameBusOn, enabled, shed);
+    }
+
+    @Test
+    public void queuedStartDropsAShedModule() {
+        // DE-0334: the START fires while the module sits in the
+        // monitor's shed list - it must drop, not resurrect it
+        assertTrue(blocked(true, true, true));
+    }
+
+    @Test
+    public void queuedStartRunsAnUnshedModule() {
+        // the restore side: nothing held, the restart START still runs
+        assertFalse(blocked(true, true, false));
+    }
+
+    @Test
+    public void frameBusOffStillBlocksTheStart() {
+        assertTrue(blocked(false, true, false));
+    }
+
+    @Test
+    public void disabledModuleStillBlocksTheStart() {
+        assertTrue(blocked(true, false, false));
+    }
+
+    @Test
+    public void shedDominatesEveryOtherGate() {
+        // shed alone decides - no frame-bus or enable state rescues it
+        assertTrue(blocked(false, false, true));
     }
 }

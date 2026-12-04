@@ -207,15 +207,30 @@ public final class DeConfigSync implements SharedPreferences.OnSharedPreferenceC
     /**
      * The gates on a restart's START half (the STOP always runs):
      * DE-0256 - a bus consumer without the frame bus has no source;
-     * AN-0226 - a module with ENABLE off never starts. de_comm and
-     * de_mavlink are never gated. Checked when the restart is queued
-     * and again when the delayed START fires (DE-0333).
+     * AN-0226 - a module with ENABLE off never starts;
+     * DE-0334 - a module the memory monitor holds down never starts
+     * either: the queued START drops and the monitor's shed list
+     * restarts the module on recovery. de_comm and de_mavlink are
+     * never gated. Checked when the restart is queued and again when
+     * the delayed START fires (DE-0333).
      */
     private boolean startBlocked(final DeUnitSupervisor.Module m) {
         if (!ap.andruav_ap.denative.NativeUnitController.isAiModule(m)) {
             return false;
         }
-        return !ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled
-                || !ap.andruav_ap.denative.NativeUnitController.isModuleEnabled(app, m);
+        return startBlocked(
+                ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled,
+                ap.andruav_ap.denative.NativeUnitController.isModuleEnabled(app, m),
+                ap.andruav_ap.denative.DeviceMemoryMonitor.holdIfShed(m));
+    }
+
+    /**
+     * The AI-module gate decision, pure for tests (DE-0334): a shed
+     * module blocks the START even with ENABLE and the frame bus on.
+     */
+    static boolean startBlocked(final boolean frameBusOn,
+                                final boolean moduleEnabled,
+                                final boolean shed) {
+        return !frameBusOn || !moduleEnabled || shed;
     }
 }
