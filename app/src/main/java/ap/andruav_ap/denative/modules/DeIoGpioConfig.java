@@ -13,9 +13,11 @@ import java.io.FileInputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Settings of the DE-IO GPIO provider. The file follows the app's module
@@ -27,6 +29,14 @@ import java.util.Map;
  * the board logical port from the DE-IO hello (out1, servo1, led1, in1);
  * "name" is the mission pin name. PWM "value" is frequency Hz and
  * "width" is the legacy duty scale 0..1024.
+ *
+ * sensors[] names the I2C sensors behind the sensor.* namespace: "name"
+ * is the mission sensor name, "driver" the sensor_driver name from the
+ * DE-IO hello (or "driver_id"), "bus" the i2c_bus name (or "bus_id";
+ * absent = the first advertised bus), "addr" the 7-bit I2C address,
+ * "qty" the quantity code the threshold and the .value fact report,
+ * "period_ms" the board sample rate. "threshold"/"hyst" are real-unit
+ * values the host uses for the .above/.below events.
  */
 public final class DeIoGpioConfig {
 
@@ -54,6 +64,7 @@ public final class DeIoGpioConfig {
     public int command_timeout_ms = DEFAULT_COMMAND_TIMEOUT_MS;
     public int command_expiry_ms = DEFAULT_COMMAND_EXPIRY_MS;
     public final List<Pin> pins = new ArrayList<>();
+    public final List<Sensor> sensors = new ArrayList<>();
     public final List<String> warnings = new ArrayList<>();
 
     public static final class Pin {
@@ -75,6 +86,28 @@ public final class DeIoGpioConfig {
         public boolean output() {
             return mode == MODE_OUTPUT || mode == MODE_PWM;
         }
+    }
+
+    public static final class Sensor {
+        public String name = "";
+        /** sensor_driver name from the DE-IO hello ("" when driver_id is set). */
+        public String driver = "";
+        /** numeric driver id; -1 means resolve the name against the hello. */
+        public int driver_id = -1;
+        /** i2c_bus name from the hello ("" when bus_id is set or unset). */
+        public String bus = "";
+        /** numeric bus id; -1 means resolve the name, else the first advertised bus. */
+        public int bus_id = -1;
+        /** 7-bit I2C address. */
+        public int addr;
+        /** quantity the .value fact and the threshold apply to (1..7). */
+        public int qty = 1;
+        public int period_ms = 1000;
+        /** real-unit level the host uses for .above/.below; absent = no events. */
+        public double threshold;
+        public boolean has_threshold;
+        /** real-unit hysteresis around threshold. */
+        public double hyst;
     }
 
     private DeIoGpioConfig() {
@@ -123,6 +156,30 @@ public final class DeIoGpioConfig {
                     config.pins.add(pin);
                 }
             }
+
+            final JSONArray sensor_array = root.optJSONArray("sensors");
+            final Set<String> sensor_names = new HashSet<>();
+            if (sensor_array != null) {
+                for (int i = 0; i < sensor_array.length(); i++) {
+                    final JSONObject entry = sensor_array.optJSONObject(i);
+                    if (entry == null) {
+                        config.warnings.add("sensors[" + i + "] is not an object");
+                        continue;
+                    }
+                    if (config.sensors.size() >= 32) {
+                        config.warnings.add("sensor_id space is 0..31; sensors[" + i + "] ignored");
+                        continue;
+                    }
+                    final Sensor sensor = parseSensor(entry, i, config.warnings);
+                    if (sensor == null) continue;
+                    if (!sensor_names.add(sensor.name)) {
+                        config.warnings.add("sensor name '" + sensor.name
+                                + "' is duplicated; sensors[" + i + "] ignored");
+                        continue;
+                    }
+                    config.sensors.add(sensor);
+                }
+            }
             if (config.enabled && config.bt_mac.isEmpty()) {
                 config.warnings.add("enabled with no bt_mac; provider disabled");
                 config.enabled = false;
@@ -131,8 +188,54 @@ public final class DeIoGpioConfig {
             config.warnings.add("bad de_io_gpio config: " + e.getMessage());
             config.enabled = false;
             config.pins.clear();
+            config.sensors.clear();
         }
         return config;
+    }
+
+    private static Sensor parseSensor(final JSONObject entry, final int index,
+                                      final List<String> warnings) {
+        final Sensor sensor = new Sensor();
+        sensor.name = entry.optString("name", "").trim().toLowerCase(Locale.US);
+        if (sensor.name.isEmpty()) {
+            warnings.add("sensors[" + index + "] needs a 'name'");
+            return null;
+        }
+        sensor.driver = entry.optString("driver", "").trim();
+        if (entry.has("driver_id")) {
+            sensor.driver_id = clamp(entry.optInt("driver_id", -1), 0, 255);
+        }
+        if (sensor.driver.isEmpty() && sensor.driver_id < 0) {
+            warnings.add("sensor " + sensor.name + " needs a 'driver' name or 'driver_id'");
+            return null;
+        }
+        sensor.bus = entry.optString("bus", "").trim();
+        if (entry.has("bus_id")) {
+            sensor.bus_id = clamp(entry.optInt("bus_id", -1), 0, 255);
+        }
+        sensor.addr = entry.optInt("addr", 0);
+        if (sensor.addr < 0x08 || sensor.addr > 0x77) {
+            warnings.add("sensor " + sensor.name + " needs an 'addr' in 0x08..0x77");
+            return null;
+        }
+        sensor.qty = entry.optInt("qty", 1);
+        if (sensor.qty < 1 || sensor.qty > 7) {
+            warnings.add("sensor " + sensor.name + " needs a 'qty' in 1..7");
+            return null;
+        }
+        sensor.period_ms = entry.optInt("period_ms", 1000);
+        if (sensor.period_ms < 50 || sensor.period_ms > 10000) {
+            warnings.add("sensor " + sensor.name + " period_ms must be 50..10000; using 1000");
+            sensor.period_ms = 1000;
+        }
+        sensor.has_threshold = entry.has("threshold");
+        sensor.threshold = entry.optDouble("threshold", 0);
+        sensor.hyst = entry.optDouble("hyst", 0);
+        if (sensor.hyst < 0) {
+            warnings.add("sensor " + sensor.name + " hyst must be >= 0; using 0");
+            sensor.hyst = 0;
+        }
+        return sensor;
     }
 
     private static Pin parsePin(final JSONObject entry, final int index, final List<String> warnings) {

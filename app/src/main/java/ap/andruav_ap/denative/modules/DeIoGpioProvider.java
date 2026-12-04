@@ -24,10 +24,17 @@ import de.databus.caps.DeCapabilityProvider;
  * output pin, gpio.<pin>.on|off|toggle|pulse|set commands and
  * gpio.<pin>.went_on|went_off|changed facts. Logical board ports (out1,
  * servo1, led1, in1) become the configured mission pin names.
+ *
+ * The same board link also owns the "sensor" namespace (AN-0193):
+ * sensor.<name>.value facts stream the decoded SI readings, while
+ * sensor.<name>.above|below (threshold + hysteresis from the config)
+ * and sensor.<name>.fault events are evaluated on the host.
  */
 public final class DeIoGpioProvider implements DeCapabilityProvider {
 
     public static final String NS = "gpio";
+    public static final String SENSOR_NS = "sensor";
+    public static final int SENSOR_STATUS_NONE = -1;
     private static final int MAX_PWM = 1024;
     private static final long HEALTH_PUBLISH_MS = 1000;
     private static final int READ_STATE_WAIT_EXTRA_MS = 250;
@@ -42,11 +49,14 @@ public final class DeIoGpioProvider implements DeCapabilityProvider {
     private final Map<String, Long> m_pin_state_seq = new HashMap<>();
     private final Map<String, String> m_event_sources = new HashMap<>();
     private final Set<String> m_ignored_once = new HashSet<>();
+    private final Map<String, Double> m_sensor_values = new HashMap<>();
+    private final Map<String, Integer> m_sensor_status = new HashMap<>();
+    private final Map<String, Boolean> m_sensor_above = new HashMap<>();
+    private final Map<String, Long> m_last_publish_ms = new HashMap<>();
+    private final Set<String> m_full_published = new HashSet<>();
 
     private volatile CapabilityHost m_host;
     private ExecutorService m_executor;
-    private long m_last_health_publish_ms;
-    private boolean m_full_published;
 
     private static final class ResolvedPin {
         final DeIoGpioConfig.Pin pin;
@@ -75,18 +85,23 @@ public final class DeIoGpioProvider implements DeCapabilityProvider {
             }
 
             @Override
+            public void onSensorData(final DeIoCodec.SensorDataRec record) {
+                handleSensorData(record);
+            }
+
+            @Override
             public void onLinkState(final boolean linked, final boolean state_synced) {
-                requestPublish(true);
+                requestPublishAll(true);
             }
 
             @Override
             public void onHealthChanged() {
-                requestPublish(false);
+                requestPublishAll(false);
             }
 
             @Override
             public void onError(final String error) {
-                requestPublish(false);
+                requestPublishAll(false);
             }
         });
         for (DeIoGpioConfig.Pin pin : config.pins) {
@@ -123,8 +138,9 @@ public final class DeIoGpioProvider implements DeCapabilityProvider {
 
     @Override
     public List<Object> adverts() {
-        final List<Object> adverts = new ArrayList<>(1);
+        final List<Object> adverts = new ArrayList<>(2);
         adverts.add(buildAdvert());
+        if (!m_config.sensors.isEmpty()) adverts.add(buildSensorAdvert());
         return adverts;
     }
 
@@ -132,6 +148,10 @@ public final class DeIoGpioProvider implements DeCapabilityProvider {
     public void invoke(final String id, final String ns, final String act,
                        final JSONObject params, final long deadlineMs,
                        final ResultSink sink) {
+        if (SENSOR_NS.equals(ns)) {
+            sink.err("unknown action " + ns + "." + act);
+            return;
+        }
         if (!NS.equals(ns)) {
             sink.err("unknown namespace " + ns);
             return;
@@ -186,6 +206,7 @@ public final class DeIoGpioProvider implements DeCapabilityProvider {
 
     @Override
     public JSONObject state(final String ns) {
+        if (SENSOR_NS.equals(ns)) return sensorState();
         final JSONObject out = new JSONObject();
         final DeIoController.Health health = m_controller.health();
         try {
@@ -310,6 +331,147 @@ public final class DeIoGpioProvider implements DeCapabilityProvider {
         } catch (JSONException e) {
             return new JSONObject();
         }
+    }
+
+    /** The sensor.* advert: one state entry per configured sensor plus the
+     *  value/above/below/fault fact patterns. Sensors take no actions. */
+    private JSONObject buildSensorAdvert() {
+        try {
+            final JSONObject advert = new JSONObject()
+                    .put("schema", CapSchema.CAP_SCHEMA_ID)
+                    .put("ns", SENSOR_NS)
+                    .put("module", "andruav_phone")
+                    .put("ver", m_version)
+                    .put("desc", "facts: sensor.<name>.value {v,q,t}; events: "
+                            + "sensor.<name>.above|below {v,q,t,th} (threshold+hyst from "
+                            + "settings); sensor.<name>.fault {t}; t = host epoch ms");
+            final JSONObject state = new JSONObject()
+                    .put("linked", param("type", "bool", "desc", "SPP link is open"));
+            final List<String> names = new ArrayList<>();
+            for (DeIoGpioConfig.Sensor sensor : m_config.sensors) {
+                if (!CapSchema.cap_is_valid_name(sensor.name)) continue;
+                names.add(sensor.name);
+                state.put(sensor.name, param("type", "number",
+                        "unit", DeIoCodec.qtyName(sensor.qty),
+                        "desc", sensor.driver + " @0x"
+                                + String.format(Locale.US, "%02x", sensor.addr)));
+                state.put(sensor.name + "_st", param("type", "int",
+                        "desc", "last sensor_data status: -1 no data, 0 ok, 1 fault, 2 stale"));
+            }
+            final JSONObject value_payload = new JSONObject()
+                    .put("v", param("type", "number", "desc", "decoded SI value"))
+                    .put("q", param("type", "int", "min", 1, "max", 7,
+                            "desc", "quantity code (1 degC, 2 Pa, 3 %RH, 4 m, 5 V, 6 A, 7 raw)"))
+                    .put("t", param("type", "int", "unit", "ms",
+                            "desc", "sample time, host epoch"));
+            final JSONObject crossing_payload = new JSONObject()
+                    .put("v", param("type", "number", "desc", "decoded SI value"))
+                    .put("q", param("type", "int", "min", 1, "max", 7, "desc", "quantity code"))
+                    .put("t", param("type", "int", "unit", "ms", "desc", "sample time, host epoch"))
+                    .put("th", param("type", "number", "desc", "configured threshold"));
+            final JSONObject patterns = new JSONObject();
+            patterns.put("*.value", factPattern(value_payload, null));
+            patterns.put("*.above", factPattern(crossing_payload, null));
+            patterns.put("*.below", factPattern(crossing_payload, null));
+            patterns.put("*.fault", factPattern(new JSONObject()
+                    .put("t", param("type", "int", "unit", "ms",
+                            "desc", "fault time, host epoch")), null));
+
+            advert.put("state", state);
+            advert.put("event_patterns", patterns);
+            advert.put("desc", advert.optString("desc") + "; sensors: " + joinNames(names));
+            return advert;
+        } catch (JSONException e) {
+            return new JSONObject();
+        }
+    }
+
+    private JSONObject sensorState() {
+        final JSONObject out = new JSONObject();
+        try {
+            out.put("linked", m_controller.health().linked);
+            synchronized (m_state_lock) {
+                for (DeIoGpioConfig.Sensor sensor : m_config.sensors) {
+                    if (!CapSchema.cap_is_valid_name(sensor.name)) continue;
+                    final Double value = m_sensor_values.get(sensor.name);
+                    if (value != null) out.put(sensor.name, value);
+                    out.put(sensor.name + "_st",
+                            m_sensor_status.getOrDefault(sensor.name, SENSOR_STATUS_NONE));
+                }
+            }
+        } catch (JSONException ignored) {
+        }
+        return out;
+    }
+
+    /** One board sensor_data record: updates the .value fact, drives the
+     *  host-side above/below hysteresis and turns faults into .fault. */
+    private void handleSensorData(final DeIoCodec.SensorDataRec record) {
+        final DeIoGpioConfig.Sensor sensor =
+                record.sensor_id >= 0 && record.sensor_id < m_config.sensors.size()
+                        ? m_config.sensors.get(record.sensor_id) : null;
+        if (sensor == null || !CapSchema.cap_is_valid_name(sensor.name)) return;
+        final long t_ms = m_controller.boardToFleetMs(record.t_ms);
+        if (record.status == DeIoCodec.SENSOR_STATUS_FAULT) {
+            final boolean was_fault;
+            synchronized (m_state_lock) {
+                was_fault = m_sensor_status.getOrDefault(sensor.name, SENSOR_STATUS_NONE)
+                        == DeIoCodec.SENSOR_STATUS_FAULT;
+                m_sensor_status.put(sensor.name, DeIoCodec.SENSOR_STATUS_FAULT);
+            }
+            if (!was_fault) fireSensorFact(sensor, "fault", kv("t", t_ms));
+            requestPublish(SENSOR_NS, false);
+            return;
+        }
+        DeIoCodec.SensorValue chosen = null;
+        for (DeIoCodec.SensorValue value : record.values) {
+            if (value.qty == sensor.qty) {
+                chosen = value;
+                break;
+            }
+        }
+        // a chip variant may lack the trigger qty (BMP280 has no humidity):
+        // fall back to the record's first value, like the firmware does
+        if (chosen == null && !record.values.isEmpty()) chosen = record.values.get(0);
+        if (chosen == null) return;
+        final double decoded = chosen.decoded();
+        synchronized (m_state_lock) {
+            m_sensor_values.put(sensor.name, decoded);
+            m_sensor_status.put(sensor.name, record.status);
+        }
+        fireSensorFact(sensor, "value", kv("v", decoded, "q", chosen.qty, "t", t_ms));
+        if (sensor.has_threshold) evaluateThreshold(sensor, decoded, chosen.qty, t_ms);
+        requestPublish(SENSOR_NS, false);
+    }
+
+    private void evaluateThreshold(final DeIoGpioConfig.Sensor sensor, final double value,
+                                   final int qty, final long t_ms) {
+        final String verb;
+        synchronized (m_state_lock) {
+            final Boolean above = m_sensor_above.get(sensor.name);
+            if (above == null) {
+                final boolean now_above = value >= sensor.threshold;
+                m_sensor_above.put(sensor.name, now_above);
+                verb = now_above ? "above" : "below";
+            } else if (above && value < sensor.threshold - sensor.hyst) {
+                m_sensor_above.put(sensor.name, false);
+                verb = "below";
+            } else if (!above && value >= sensor.threshold + sensor.hyst) {
+                m_sensor_above.put(sensor.name, true);
+                verb = "above";
+            } else {
+                return;
+            }
+        }
+        fireSensorFact(sensor, verb,
+                kv("v", value, "q", qty, "t", t_ms, "th", sensor.threshold));
+    }
+
+    private void fireSensorFact(final DeIoGpioConfig.Sensor sensor, final String verb,
+                                final JSONObject payload) {
+        final CapabilityHost host = m_host;
+        if (host == null) return;
+        host.fireEvent(SENSOR_NS, sensor.name + "." + verb, payload);
     }
 
     private void invokeWrite(final JSONObject params, final ResultSink sink) {
@@ -585,6 +747,7 @@ public final class DeIoGpioProvider implements DeCapabilityProvider {
         synchronized (m_state_lock) {
             m_names_by_port_id.clear();
             m_event_sources.clear();
+            m_sensor_status.clear();
             for (DeIoGpioConfig.Pin pin : m_config.pins) {
                 m_values.put(pin.name, 0);
                 final DeIoCodec.PortDesc port = hello.portByName(pin.port);
@@ -632,9 +795,9 @@ public final class DeIoGpioProvider implements DeCapabilityProvider {
             if (pin.events) {
                 fireFact(pin, verb, kv("v", legacy_value, "src", eventSource(pin)));
             }
-            requestPublish(true);
+            requestPublish(NS, true);
         } else if (event.kind == DeIoCodec.EVENT_STATE) {
-            requestPublish(true);
+            requestPublish(NS, true);
         }
     }
 
@@ -669,20 +832,23 @@ public final class DeIoGpioProvider implements DeCapabilityProvider {
         host.fireEvent(NS, key + "." + verb, payload);
     }
 
-    private void requestPublish(final boolean force) {
+    private void requestPublishAll(final boolean force) {
+        requestPublish(NS, force);
+        if (!m_config.sensors.isEmpty()) requestPublish(SENSOR_NS, force);
+    }
+
+    private void requestPublish(final String ns, final boolean force) {
         final CapabilityHost host = m_host;
         if (host == null) return;
         final long now = System.currentTimeMillis();
-        synchronized (m_state_lock) {
-            if (!force && now - m_last_health_publish_ms < HEALTH_PUBLISH_MS) return;
-            m_last_health_publish_ms = now;
-        }
         final boolean full;
         synchronized (m_state_lock) {
-            full = !m_full_published;
-            m_full_published = true;
+            final Long last = m_last_publish_ms.get(ns);
+            if (!force && last != null && now - last < HEALTH_PUBLISH_MS) return;
+            m_last_publish_ms.put(ns, now);
+            full = m_full_published.add(ns);
         }
-        host.publishState(NS, full);
+        host.publishState(ns, full);
     }
 
     private ResolvedPin resolvePin(final Object pin_ref) {

@@ -28,6 +28,7 @@ public final class DeIoController {
     private static final int MAX_PORT_CONFIG_RECORDS = 13;
     private static final int READ_BUF = 512;
     private static final int RSSI_UNKNOWN = -128;
+    private static final long CLOCK_UNSET = Long.MIN_VALUE;
 
     public interface Connector {
         /** Open one board stream. Throw IOException when no board is reachable. */
@@ -38,6 +39,8 @@ public final class DeIoController {
         void onHello(DeIoCodec.BoardHello hello);
 
         void onEvent(DeIoCodec.EventRec event);
+
+        void onSensorData(DeIoCodec.SensorDataRec record);
 
         void onLinkState(boolean linked, boolean state_synced);
 
@@ -124,6 +127,7 @@ public final class DeIoController {
     private long m_rtt_ms = -1;
     private long m_last_rx_ms;
     private long m_last_hb_tx_ms;
+    private volatile long m_board_clock_offset_ms = CLOCK_UNSET;
     private int m_cmd_id;
     private int m_session_generation;
     private String m_last_error = "";
@@ -186,6 +190,15 @@ public final class DeIoController {
         synchronized (m_lock) {
             return m_board;
         }
+    }
+
+    /** Host-epoch ms for a board t_ms. The offset is set from the hello
+     *  uptime and refreshed by every board heartbeat, so board crystal
+     *  drift against the phone clock keeps correcting itself. */
+    public long boardToFleetMs(final long t_ms) {
+        final long offset = m_board_clock_offset_ms;
+        if (offset == CLOCK_UNSET) return System.currentTimeMillis();
+        return t_ms + offset;
     }
 
     public Health health() {
@@ -322,6 +335,7 @@ public final class DeIoController {
             m_tx_seq[0] = m_tx_seq[1] = m_tx_seq[2] = m_tx_seq[3] = 0;
             m_last_rx_ms = System.currentTimeMillis();
             m_last_hb_tx_ms = 0;
+            m_board_clock_offset_ms = CLOCK_UNSET;
             m_last_error = "";
             failAllPending("link restarted");
         }
@@ -367,12 +381,17 @@ public final class DeIoController {
             synchronized (m_lock) {
                 m_board = hello;
             }
+            m_board_clock_offset_ms = System.currentTimeMillis() - hello.uptime_ms;
             if (m_listener != null) m_listener.onHello(hello);
             notifyHealth();
             startPortConfig(link, hello);
             return;
         }
         if (frame.type == DeIoCodec.MSG_HEARTBEAT && frame.channel == DeIoCodec.CH_CONTROL) {
+            if (frame.payload != null && frame.payload.length >= 4) {
+                m_board_clock_offset_ms = System.currentTimeMillis()
+                        - DeIoCodec.u32(frame.payload, 0);
+            }
             return;
         }
         if (frame.type == DeIoCodec.MSG_ACK) {
@@ -388,6 +407,14 @@ public final class DeIoController {
             if (events == null) return;
             for (DeIoCodec.EventRec event : events) {
                 handleEvent(event);
+            }
+            return;
+        }
+        if (frame.type == DeIoCodec.MSG_SENSOR_DATA && frame.channel == DeIoCodec.CH_SENSOR) {
+            final List<DeIoCodec.SensorDataRec> records = DeIoCodec.decodeSensorData(frame.payload);
+            if (records == null || m_listener == null) return;
+            for (DeIoCodec.SensorDataRec record : records) {
+                m_listener.onSensorData(record);
             }
         }
     }
@@ -412,21 +439,45 @@ public final class DeIoController {
             }
             records.add(rec);
         }
+        final List<DeIoCodec.SensorConfigRec> sensor_records = new ArrayList<>();
+        final List<String> missing_sensors = new ArrayList<>();
+        for (int i = 0; i < m_config.sensors.size(); i++) {
+            final DeIoGpioConfig.Sensor sensor = m_config.sensors.get(i);
+            final DeIoCodec.SensorDriverDesc driver = resolveDriver(sensor, hello);
+            if (driver == null) {
+                missing_sensors.add(sensor.name + "(driver)");
+                continue;
+            }
+            final DeIoCodec.I2cBusDesc bus = resolveBus(sensor, hello);
+            if (bus == null) {
+                missing_sensors.add(sensor.name + "(bus)");
+                continue;
+            }
+            final DeIoCodec.SensorConfigRec rec = new DeIoCodec.SensorConfigRec(
+                    i, driver.driver_id, bus.bus_id, sensor.addr, sensor.qty);
+            rec.period_ms = sensor.period_ms;
+            // host-side threshold evaluation: the board streams rate reports
+            rec.mode = DeIoCodec.SENSOR_MODE_RATE;
+            sensor_records.add(rec);
+        }
         synchronized (m_lock) {
             m_sync_pending.clear();
             for (DeIoCodec.PortConfigRec rec : records) m_sync_pending.add(rec.port_id);
             if (records.isEmpty()) m_state_synced = true;
         }
         if (!missing.isEmpty()) error("missing board ports: " + join(missing));
-        if (records.isEmpty()) {
+        if (!missing_sensors.isEmpty()) error("missing sensors: " + join(missing_sensors));
+        if (records.isEmpty() && sensor_records.isEmpty()) {
             notifyLinkState();
             return;
         }
-        new Thread(() -> configureSessionPorts(link, generation, records), "deio_port_config").start();
+        new Thread(() -> configureSessionPorts(link, generation, records, sensor_records),
+                "deio_port_config").start();
     }
 
     private void configureSessionPorts(final DeIoLink link, final int generation,
-                                       final List<DeIoCodec.PortConfigRec> records) {
+                                       final List<DeIoCodec.PortConfigRec> records,
+                                       final List<DeIoCodec.SensorConfigRec> sensor_records) {
         for (int first = 0; first < records.size(); first += MAX_PORT_CONFIG_RECORDS) {
             if (!isCurrentGeneration(link, generation)) return;
             final int end = Math.min(records.size(), first + MAX_PORT_CONFIG_RECORDS);
@@ -440,6 +491,36 @@ public final class DeIoController {
                 return;
             }
         }
+        for (int first = 0; first < sensor_records.size();
+             first += DeIoCodec.MAX_SENSOR_CONFIG_RECORDS) {
+            if (!isCurrentGeneration(link, generation)) return;
+            final int end = Math.min(sensor_records.size(),
+                    first + DeIoCodec.MAX_SENSOR_CONFIG_RECORDS);
+            final List<DeIoCodec.SensorConfigRec> batch =
+                    new ArrayList<>(sensor_records.subList(first, end));
+            final int cmd_id = nextCmdId();
+            final byte[] payload = DeIoCodec.encodeSensorConfig(cmd_id,
+                    m_config.command_expiry_ms, batch);
+            final CommandResult result = sendCommandAndWait(DeIoCodec.MSG_SENSOR_CONFIG,
+                    cmd_id, payload, false);
+            if (!result.ok && isCurrentGeneration(link, generation)) {
+                error("sensor_config: " + result.error);
+                return;
+            }
+        }
+    }
+
+    private static DeIoCodec.SensorDriverDesc resolveDriver(final DeIoGpioConfig.Sensor sensor,
+                                                          final DeIoCodec.BoardHello hello) {
+        if (sensor.driver_id >= 0) return hello.driverById(sensor.driver_id);
+        return hello.driverByName(sensor.driver);
+    }
+
+    private static DeIoCodec.I2cBusDesc resolveBus(final DeIoGpioConfig.Sensor sensor,
+                                                   final DeIoCodec.BoardHello hello) {
+        if (sensor.bus_id >= 0) return hello.busById(sensor.bus_id);
+        if (!sensor.bus.isEmpty()) return hello.busByName(sensor.bus);
+        return hello.i2c_buses.isEmpty() ? null : hello.i2c_buses.get(0);
     }
 
     private void handleEvent(final DeIoCodec.EventRec event) {
@@ -491,10 +572,7 @@ public final class DeIoController {
             for (int attempt = 0; attempt < 2; attempt++) {
                 pending.last_sent_ms = System.currentTimeMillis();
                 try {
-                    writeFrame(type == DeIoCodec.MSG_READ || type == DeIoCodec.MSG_SET
-                                    || type == DeIoCodec.MSG_PORT_CONFIG
-                                    ? DeIoCodec.CH_GPIO : DeIoCodec.CH_CONTROL,
-                            type, payload);
+                    writeFrame(commandChannel(type), type, payload);
                 } catch (IOException e) {
                     removePending(key, pending);
                     return CommandResult.error("write: " + errorText(e));
@@ -561,6 +639,13 @@ public final class DeIoController {
                 }
             }
         }
+    }
+
+    private static int commandChannel(final int type) {
+        if (type == DeIoCodec.MSG_READ || type == DeIoCodec.MSG_SET
+                || type == DeIoCodec.MSG_PORT_CONFIG) return DeIoCodec.CH_GPIO;
+        if (type == DeIoCodec.MSG_SENSOR_CONFIG) return DeIoCodec.CH_SENSOR;
+        return DeIoCodec.CH_CONTROL;
     }
 
     private void writeFrame(final int channel, final int type, final byte[] payload) throws IOException {

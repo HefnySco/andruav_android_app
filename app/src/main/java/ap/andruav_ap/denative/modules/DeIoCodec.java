@@ -24,6 +24,8 @@ public final class DeIoCodec {
     public static final int MSG_SET = 0x11;
     public static final int MSG_READ = 0x12;
     public static final int MSG_EVENT = 0x13;
+    public static final int MSG_SENSOR_CONFIG = 0x20;
+    public static final int MSG_SENSOR_DATA = 0x21;
     public static final int MSG_LOG = 0x30;
     public static final int MSG_ACK = 0x7F;
 
@@ -69,6 +71,36 @@ public final class DeIoCodec {
     public static final int EVENT_CHANGED = 3;
     public static final int EVENT_FAULT = 4;
 
+    public static final int SENSOR_STATUS_OK = 0;
+    public static final int SENSOR_STATUS_FAULT = 1;
+    public static final int SENSOR_STATUS_STALE = 2;
+
+    public static final int SENSOR_MODE_OFF = 0;
+    public static final int SENSOR_MODE_RATE = 1;
+    public static final int SENSOR_MODE_ON_CHANGE = 2;
+    public static final int SENSOR_MODE_THRESHOLD = 3;
+
+    public static final int QTY_TEMPERATURE_C = 1;
+    public static final int QTY_PRESSURE_PA = 2;
+    public static final int QTY_HUMIDITY_RH = 3;
+    public static final int QTY_RANGE_M = 4;
+    public static final int QTY_VOLTAGE_V = 5;
+    public static final int QTY_CURRENT_A = 6;
+    public static final int QTY_RAW = 7;
+
+    public static String qtyName(final int qty) {
+        switch (qty) {
+            case QTY_TEMPERATURE_C: return "degC";
+            case QTY_PRESSURE_PA: return "Pa";
+            case QTY_HUMIDITY_RH: return "%RH";
+            case QTY_RANGE_M: return "m";
+            case QTY_VOLTAGE_V: return "V";
+            case QTY_CURRENT_A: return "A";
+            case QTY_RAW: return "raw";
+            default: return "qty_" + qty;
+        }
+    }
+
     public static final int CAP_BOARD_NAME = 0x01;
     public static final int CAP_PORT = 0x02;
     public static final int CAP_FREQ_GROUP = 0x03;
@@ -84,6 +116,9 @@ public final class DeIoCodec {
     public static final int PORT_CONFIG_RECORD_LEN = 18;
     public static final int SET_RECORD_LEN = 6;
     public static final int EVENT_RECORD_LEN = 10;
+    public static final int SENSOR_CONFIG_RECORD_LEN = 16;
+    public static final int MAX_SENSOR_CONFIG_RECORDS = 15;
+    public static final int MAX_SENSOR_ID = 31;
 
     private DeIoCodec() {
     }
@@ -299,6 +334,28 @@ public final class DeIoCodec {
         }
     }
 
+    public static final class I2cBusDesc {
+        public final int bus_id;
+        public final int max_khz;
+        public final String name;
+
+        public I2cBusDesc(final int bus_id, final int max_khz, final String name) {
+            this.bus_id = bus_id;
+            this.max_khz = max_khz;
+            this.name = name;
+        }
+    }
+
+    public static final class SensorDriverDesc {
+        public final int driver_id;
+        public final String name;
+
+        public SensorDriverDesc(final int driver_id, final String name) {
+            this.driver_id = driver_id;
+            this.name = name;
+        }
+    }
+
     public static final class BoardHello {
         public int proto_ver;
         public int proto_min;
@@ -308,6 +365,8 @@ public final class DeIoCodec {
         public String board_name = "";
         public final List<PortDesc> ports = new ArrayList<>();
         public final List<FreqGroupDesc> freq_groups = new ArrayList<>();
+        public final List<I2cBusDesc> i2c_buses = new ArrayList<>();
+        public final List<SensorDriverDesc> sensor_drivers = new ArrayList<>();
         public int link_id = -1;
         public int link_kind = 0;
 
@@ -321,6 +380,34 @@ public final class DeIoCodec {
         public PortDesc portById(final int port_id) {
             for (PortDesc port : ports) {
                 if (port.port_id == port_id) return port;
+            }
+            return null;
+        }
+
+        public SensorDriverDesc driverByName(final String name) {
+            for (SensorDriverDesc driver : sensor_drivers) {
+                if (driver.name.equalsIgnoreCase(name)) return driver;
+            }
+            return null;
+        }
+
+        public SensorDriverDesc driverById(final int driver_id) {
+            for (SensorDriverDesc driver : sensor_drivers) {
+                if (driver.driver_id == driver_id) return driver;
+            }
+            return null;
+        }
+
+        public I2cBusDesc busByName(final String name) {
+            for (I2cBusDesc bus : i2c_buses) {
+                if (bus.name.equalsIgnoreCase(name)) return bus;
+            }
+            return null;
+        }
+
+        public I2cBusDesc busById(final int bus_id) {
+            for (I2cBusDesc bus : i2c_buses) {
+                if (bus.bus_id == bus_id) return bus;
             }
             return null;
         }
@@ -349,6 +436,12 @@ public final class DeIoCodec {
             } else if (tag == CAP_FREQ_GROUP && len >= 5) {
                 out.freq_groups.add(new FreqGroupDesc(payload[pos] & 0xFF,
                         u16(payload, pos + 1), u16(payload, pos + 3)));
+            } else if (tag == CAP_I2C_BUS && len >= 3) {
+                out.i2c_buses.add(new I2cBusDesc(payload[pos] & 0xFF, u16(payload, pos + 1),
+                        new String(payload, pos + 3, len - 3, StandardCharsets.UTF_8)));
+            } else if (tag == CAP_SENSOR_DRIVER && len >= 1) {
+                out.sensor_drivers.add(new SensorDriverDesc(payload[pos] & 0xFF,
+                        new String(payload, pos + 1, len - 1, StandardCharsets.UTF_8)));
             } else if (tag == CAP_LINK && len >= 2) {
                 out.link_id = payload[pos] & 0xFF;
                 out.link_kind = payload[pos + 1] & 0xFF;
@@ -473,6 +566,121 @@ public final class DeIoCodec {
         return out;
     }
 
+    public static final class SensorConfigRec {
+        public final int sensor_id;
+        public final int driver_id;
+        public final int bus_id;
+        public final int addr;
+        public final int qty;
+        public int period_ms = 1000;
+        public int mode = SENSOR_MODE_RATE;
+        public long threshold;
+        public long hyst;
+
+        public SensorConfigRec(final int sensor_id, final int driver_id, final int bus_id,
+                               final int addr, final int qty) {
+            this.sensor_id = sensor_id;
+            this.driver_id = driver_id;
+            this.bus_id = bus_id;
+            this.addr = addr;
+            this.qty = qty;
+        }
+    }
+
+    public static byte[] encodeSensorConfig(final int cmd_id, final int expiry_ms,
+                                            final List<SensorConfigRec> records) {
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        putU16Stream(out, cmd_id);
+        putU16Stream(out, expiry_ms);
+        out.write(records.size());
+        for (SensorConfigRec rec : records) {
+            out.write(rec.sensor_id);
+            out.write(rec.driver_id);
+            out.write(rec.bus_id);
+            out.write(rec.addr);
+            out.write(rec.qty);
+            putU16Stream(out, rec.period_ms);
+            out.write(rec.mode);
+            putU32Stream(out, rec.threshold);
+            putU32Stream(out, rec.hyst);
+        }
+        return out.toByteArray();
+    }
+
+    public static final class SensorValue {
+        public final int qty;
+        public final int scale;
+        public final long value;
+
+        public SensorValue(final int qty, final int scale, final long value) {
+            this.qty = qty;
+            this.scale = scale;
+            this.value = value;
+        }
+
+        /** SI-decoded reading: value x 10^scale in the qty's unit. */
+        public double decoded() {
+            return value * Math.pow(10.0, scale);
+        }
+    }
+
+    public static final class SensorDataRec {
+        public final int sensor_id;
+        public final int status;
+        public final long t_ms;
+        public final List<SensorValue> values;
+
+        public SensorDataRec(final int sensor_id, final int status, final long t_ms,
+                             final List<SensorValue> values) {
+            this.sensor_id = sensor_id;
+            this.status = status;
+            this.t_ms = t_ms;
+            this.values = values;
+        }
+    }
+
+    public static byte[] encodeSensorData(final List<SensorDataRec> records) {
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(records.size());
+        for (SensorDataRec rec : records) {
+            out.write(rec.sensor_id);
+            out.write(rec.status);
+            putU32Stream(out, rec.t_ms);
+            out.write(rec.values.size());
+            for (SensorValue value : rec.values) {
+                out.write(value.qty);
+                out.write(value.scale & 0xFF);
+                putU32Stream(out, value.value);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    public static List<SensorDataRec> decodeSensorData(final byte[] payload) {
+        if (payload == null || payload.length < 1) return null;
+        final int count = payload[0] & 0xFF;
+        int pos = 1;
+        final List<SensorDataRec> out = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            if (pos + 7 > payload.length) return null;
+            final int sensor_id = payload[pos] & 0xFF;
+            final int status = payload[pos + 1] & 0xFF;
+            final long t_ms = u32(payload, pos + 2);
+            final int n = payload[pos + 6] & 0xFF;
+            pos += 7;
+            if (pos + n * 6 > payload.length) return null;
+            final List<SensorValue> values = new ArrayList<>(n);
+            for (int v = 0; v < n; v++) {
+                values.add(new SensorValue(payload[pos] & 0xFF, payload[pos + 1],
+                        s32(payload, pos + 2)));
+                pos += 6;
+            }
+            out.add(new SensorDataRec(sensor_id, status, t_ms, values));
+        }
+        if (pos != payload.length) return null;
+        return out;
+    }
+
     public static final class Ack {
         public final int ref_type;
         public final int ref_cmd_id;
@@ -526,6 +734,13 @@ public final class DeIoCodec {
                 | ((long) (data[pos + 1] & 0xFF) << 16)
                 | ((long) (data[pos + 2] & 0xFF) << 8)
                 | (long) (data[pos + 3] & 0xFF);
+    }
+
+    public static long s32(final byte[] data, final int pos) {
+        return (data[pos] << 24)
+                | ((data[pos + 1] & 0xFF) << 16)
+                | ((data[pos + 2] & 0xFF) << 8)
+                | (data[pos + 3] & 0xFF);
     }
 
     private static void putU16(final byte[] out, final int pos, final int value) {
