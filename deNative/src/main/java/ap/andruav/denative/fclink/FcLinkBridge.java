@@ -1,8 +1,6 @@
 package ap.andruav.denative.fclink;
 
 import android.app.PendingIntent;
-import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothSocket;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -32,7 +30,6 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
 import ap.andruavmiddlelibrary.preference.Preference;
@@ -60,7 +57,6 @@ public final class FcLinkBridge {
     private static final int USB_IO_TIMEOUT_MS = 500;
     private static final String STATS_FILE = "fc_link_stats.txt";
     private static final String ACTION_USB_PERMISSION = "ap.andruav.denative.USB_PERMISSION";
-    private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
 
     private static FcLinkBridge instance;
 
@@ -390,36 +386,9 @@ public final class FcLinkBridge {
     }
 
     private FcLink openBluetoothLink() throws IOException {
-        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-        if (adapter == null) {
-            throw new IOException("no bluetooth adapter");
-        }
-        String address = Preference.getFCBBlueToothMAC(null);
-        BluetoothDevice device;
-        try {
-            device = adapter.getRemoteDevice(address);
-        } catch (IllegalArgumentException e) {
-            throw new IOException("bad bluetooth address");
-        }
-        if (device == null) {
-            throw new IOException("no bluetooth device configured");
-        }
-        adapter.cancelDiscovery();
-        // a secure rfcomm needs a stored link key that survives reboots; SPP
-        // servers that never persist bonds (e.g. ESP32) fail authentication
-        // on every later connect - fall back to an insecure channel, which
-        // needs no bond at all
-        BluetoothSocket socket = device.createRfcommSocketToServiceRecord(SPP_UUID);
-        try {
-            socket.connect();
-            return new BluetoothLink(socket);
-        } catch (IOException e) {
-            try { socket.close(); } catch (IOException ignored) { }
-        }
-        socket = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
-        adapter.cancelDiscovery();
-        socket.connect();
-        return new BluetoothLink(socket);
+        // Shared with the DE-IO provider. The secure-then-insecure order is
+        // part of the MAVLink link behavior and must not change.
+        return new BluetoothLink(SppConnector.connect(Preference.getFCBBlueToothMAC(null)));
     }
 
     private void statsLoop() {

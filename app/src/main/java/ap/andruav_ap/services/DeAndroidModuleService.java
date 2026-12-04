@@ -23,6 +23,9 @@ import ap.andruav_ap.communication.telemetry.AndruavSMSClientParser;
 import ap.andruav_ap.communication.telemetry.SmsKeywords;
 import ap.andruav_ap.denative.NativeUnitController;
 import ap.andruav_ap.denative.config.DeConfigGenerator;
+import ap.andruav_ap.denative.modules.DeIoGpioConfig;
+import ap.andruav_ap.denative.modules.DeIoGpioProvider;
+import ap.andruav_ap.denative.modules.DeIoSppConnector;
 import ap.andruav_ap.denative.modules.PhoneAudioModule;
 import ap.andruav_ap.denative.modules.PhoneBusModules;
 import ap.andruav_ap.denative.modules.PhoneCameraModule;
@@ -98,6 +101,7 @@ public class DeAndroidModuleService extends Service {
     private PhonePositionSource mPositionSource;
     private PhoneGnssFixSource mGnssFixSource;
     private PhoneBusModules mBusModules;
+    private DeIoGpioProvider mDeIoGpioProvider;
     private volatile boolean mModuleRunning;
     private String mStatusText = "starting";
 
@@ -271,6 +275,19 @@ public class DeAndroidModuleService extends Service {
                 },
                 BuildConfig.VERSION_NAME);
         providers.add(phoneAudioModule);
+        // "gpio" namespace: a DE-IO board over Bluetooth SPP. The module
+        // override config carries the board MAC, token and logical-port to
+        // mission-pin mapping; absent or disabled config means no provider.
+        final DeIoGpioConfig deio_config = DeIoGpioConfig.load(this);
+        DeIoGpioProvider deio_provider = null;
+        if (deio_config.enabled) {
+            if (!deio_config.warnings.isEmpty()) {
+                Log.w(TAG, "de-io config: " + deio_config.warnings);
+            }
+            deio_provider = new DeIoGpioProvider(deio_config,
+                    new DeIoSppConnector(deio_config.bt_mac), BuildConfig.VERSION_NAME);
+            providers.add(deio_provider);
+        }
         final CapabilityHost host = new CapabilityHost(module, providers);
         // Registers adverts + takes over invoke/event routing before the
         // socket exists; the advert goes out on the first ID reply.
@@ -279,6 +296,10 @@ public class DeAndroidModuleService extends Service {
         soundProvider.attach(host);
         cameraProvider.attach(host);
         phoneAudioModule.attach(host);
+        if (deio_provider != null) {
+            deio_provider.attach(host);
+            deio_provider.start();
+        }
         // DE-0199: a RECORD_AUDIO grant that lands after init creates the
         // mic track on the next PCM trigger - republish the adverts then.
         PeerConnectionManager.setMicrophoneTrackReadyHook(host::refreshAdverts);
@@ -388,6 +409,7 @@ public class DeAndroidModuleService extends Service {
         mPhoneProvider = phoneProvider;
         mHealthMonitor = monitor;
         mSoundProvider = soundProvider;
+        mDeIoGpioProvider = deio_provider;
         mPositionSource = positionSource;
         mGnssFixSource = gnssFixSource;
         mBusModules = busModules;
@@ -427,6 +449,7 @@ public class DeAndroidModuleService extends Service {
         final PhoneGnssFixSource gnssFixSource;
         final AndruavDeBusClient busClient;
         final PhoneBusModules busModules;
+        final DeIoGpioProvider deioProvider;
         synchronized (this) {
             module = mModule;
             phoneProvider = mPhoneProvider;
@@ -436,6 +459,8 @@ public class DeAndroidModuleService extends Service {
             gnssFixSource = mGnssFixSource;
             busClient = mDeBusClient;
             busModules = mBusModules;
+            deioProvider = mDeIoGpioProvider;
+            mDeIoGpioProvider = null;
             mBusModules = null;
             mModule = null;
             // DE-0199: no host to refresh once the capability surface is gone.
@@ -482,6 +507,9 @@ public class DeAndroidModuleService extends Service {
             // no fact can fire into a stopped host.
             AndruavSMSClientParser.setKeywordFactListener(null);
             phoneProvider.stop();
+        }
+        if (deioProvider != null) {
+            deioProvider.stop();
         }
         if (soundProvider != null) {
             soundProvider.stop();
