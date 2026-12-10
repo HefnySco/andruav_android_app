@@ -15,6 +15,9 @@
     <string name="home_btn_signin">SIGN-IN</string>
 
     <string name="pref_gr_connection">Connection &amp; Security</string>
+    <string name="pref_gr_experimental">Experimental</string>
+    <string name="pref_gr_experimental_features">Experimental features</string>
+    <string name="pref_gr_experimental_features_summary">Show the Demo tab and enable the experimental AI modules and DE-IO board support.</string>
     <string name="pref_gr_conn_require_ssl">Require SSL verification</string>
     <string name="pref_gr_conn_require_ssl_summary">Verify server TLS certificates. Keep ON — turn off only if your private server uses a certificate the phone cannot verify.</string>
     <string name="tls_untrusted_title">Untrusted server certificate</string>
@@ -91,6 +94,7 @@
     <string name="phone_tab_imu">IMU</string>
     <string name="phone_tab_gps">GPS</string>
     <string name="phone_tab_sms">SMS</string>
+    <string name="phone_tab_demo">Demo</string>
     <string name="phone_menu_help">Help</string>
     <string name="phone_coming_soon">Coming in a later update</string>
     <string name="phone_imu_attitude">ATTITUDE</string>

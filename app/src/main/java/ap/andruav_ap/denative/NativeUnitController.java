@@ -3,6 +3,9 @@ package ap.andruav_ap.denative;
 import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -10,6 +13,7 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.core.content.ContextCompat;
+import androidx.preference.PreferenceManager;
 
 import com.andruav.protocol.communication.websocket.AndruavWSClientBase;
 
@@ -64,6 +68,9 @@ public final class NativeUnitController {
      *  write there and applies the transition live. */
     private static final String KEY_MODULE_SUFFIX_ENABLE = "_enabled";
     private static final String KEY_MODULE_SUFFIX_AUTOSTART = "_autostart";
+
+    /** Settings switch that gates the experimental AI and DE-IO surface. */
+    private static final String KEY_EXPERIMENTAL_FEATURES = "experimental_features";
 
     /** Poll cadence while waiting for the outgoing stack to go offline. */
     private static final long POLL_MS = 250;
@@ -354,15 +361,71 @@ public final class NativeUnitController {
     }
 
     /**
+     * The Settings experimental-features switch. Fresh installs default off.
+     * On an upgrade the first read migrates it on when the legacy AI-module
+     * state (default-enabled keys) leaves at least one AI module enabled, so
+     * an existing user keeps the surface the old version exposed.
+     */
+    public static boolean isExperimentalFeaturesEnabled(final Context context) {
+        final Context app = context.getApplicationContext();
+        final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(app);
+        final boolean hasStoredValue = prefs.contains(KEY_EXPERIMENTAL_FEATURES);
+        final boolean enabled = experimentalFeaturesValue(
+                hasStoredValue,
+                prefs.getBoolean(KEY_EXPERIMENTAL_FEATURES, false),
+                isUpgradedInstall(app),
+                anyAiModuleEnabledLegacy(app));
+        if (!hasStoredValue) {
+            prefs.edit().putBoolean(KEY_EXPERIMENTAL_FEATURES, enabled).apply();
+        }
+        return enabled;
+    }
+
+    /** The migration decision, kept pure for unit tests. */
+    static boolean experimentalFeaturesValue(final boolean hasStoredValue,
+                                             final boolean storedValue,
+                                             final boolean upgradedInstall,
+                                             final boolean anyAiModuleEnabled) {
+        if (hasStoredValue) {
+            return storedValue;
+        }
+        return upgradedInstall && anyAiModuleEnabled;
+    }
+
+    /** Package-manager upgrade detection, kept pure for unit tests. */
+    static boolean upgradedInstall(final long firstInstallTime, final long lastUpdateTime) {
+        return lastUpdateTime > firstInstallTime;
+    }
+
+    private static boolean isUpgradedInstall(final Context app) {
+        try {
+            final PackageInfo info;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                info = app.getPackageManager().getPackageInfo(app.getPackageName(),
+                        PackageManager.PackageInfoFlags.of(0));
+            } else {
+                info = app.getPackageManager().getPackageInfo(app.getPackageName(), 0);
+            }
+            return upgradedInstall(info.firstInstallTime, info.lastUpdateTime);
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    /**
      * AN-0226: the AI tab's ENABLE switch - the module's license to run.
      * de_comm and de_mavlink are not gated (they are the stack itself),
-     * so they read enabled always. Default true: a unit that never opened
-     * the tab behaves exactly like before.
+     * so they read enabled always. AI modules read disabled while the
+     * experimental-features switch is off; while it is on the stored flag
+     * defaults true, so the behavior matches the pre-gate versions.
      */
     public static boolean isModuleEnabled(final Context context,
                                           final DeUnitSupervisor.Module module) {
         if (!isAiModule(module)) {
             return true;
+        }
+        if (!isExperimentalFeaturesEnabled(context)) {
+            return false;
         }
         return modulePrefs(context.getApplicationContext())
                 .getBoolean(modulePrefKey(module, KEY_MODULE_SUFFIX_ENABLE), true);
@@ -372,12 +435,16 @@ public final class NativeUnitController {
      * AN-0226: the AI tab's AUTO-START switch - the module rides the
      * native-stack bring-up. An enabled module with auto-start off is
      * only started on demand (a flag flip through DeConfigSync, a config
-     * restart), never automatically. Default true.
+     * restart), never automatically. The experimental gate reads as
+     * auto-start off too, so no config path can resurrect a hidden module.
      */
     public static boolean isModuleAutoStart(final Context context,
                                             final DeUnitSupervisor.Module module) {
         if (!isAiModule(module)) {
             return true;
+        }
+        if (!isExperimentalFeaturesEnabled(context)) {
+            return false;
         }
         return modulePrefs(context.getApplicationContext())
                 .getBoolean(modulePrefKey(module, KEY_MODULE_SUFFIX_AUTOSTART), true);
@@ -451,6 +518,18 @@ public final class NativeUnitController {
         if (isModuleEnabled(app, module) && isModuleAutoStart(app, module)) {
             supervisor.start(module);
         }
+    }
+
+    private static boolean anyAiModuleEnabledLegacy(final Context app) {
+        return legacyModuleEnabled(app, DeUnitSupervisor.Module.DE_PERCEIVE)
+                || legacyModuleEnabled(app, DeUnitSupervisor.Module.DE_PRECLAND)
+                || legacyModuleEnabled(app, DeUnitSupervisor.Module.DE_TRACKER);
+    }
+
+    /** The pre-gate enable read: the stored flag with its old default true. */
+    private static boolean legacyModuleEnabled(final Context app,
+                                               final DeUnitSupervisor.Module module) {
+        return modulePrefs(app).getBoolean(modulePrefKey(module, KEY_MODULE_SUFFIX_ENABLE), true);
     }
 
     private static android.content.SharedPreferences modulePrefs(final Context app) {

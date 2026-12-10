@@ -75,6 +75,7 @@
     <string name="phone_tab_imu">IMU</string>
     <string name="phone_tab_gps">GPS</string>
     <string name="phone_tab_sms">SMS</string>
+    <string name="phone_tab_demo">Demo</string>
     <string name="phone_menu_help">Ayuda</string>
     <string name="phone_coming_soon">Disponible en una actualización posterior</string>
     <string name="phone_imu_attitude">ACTIVITUD</string>

@@ -220,6 +220,18 @@
     </PreferenceCategory>
 
 
+    <!-- Experimental -->
+    <PreferenceCategory android:title="@string/pref_gr_experimental">
+
+        <SwitchPreferenceCompat
+            android:title="@string/pref_gr_experimental_features"
+            android:key="experimental_features"
+            android:summary="@string/pref_gr_experimental_features_summary"
+            android:defaultValue="false" />
+
+    </PreferenceCategory>
+
+
     <!-- Feedback & Support -->
     <PreferenceCategory android:title="@string/pref_feedback_support">
 

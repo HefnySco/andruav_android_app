@@ -22,6 +22,7 @@ import ap.andruav_ap.R;
 import ap.andruav_ap.activities.AppThemes;
 import ap.andruav_ap.activities.ThemeColors;
 import ap.andruav_ap.activities.baseview.BaseAndruavShasha;
+import ap.andruav_ap.denative.NativeUnitController;
 import ap.andruavmiddlelibrary.factory.util.GMail;
 import ap.andruavmiddlelibrary.preference.Preference;
 
@@ -44,6 +45,7 @@ public class PhoneActivity extends BaseAndruavShasha {
     private TextView[] mTabLabels;
     private View[] mTabIndicators;
     private View mSmsDot;
+    private boolean mAiTabVisible;
 
     private final Fragment[] mFragments = new Fragment[4];
 
@@ -95,7 +97,7 @@ public class PhoneActivity extends BaseAndruavShasha {
         aiRow.setBackgroundResource(selectable.resourceId);
         aiRow.setPadding(0, dp(14), 0, 0);
         aiLabel = new TextView(this);
-        aiLabel.setText("AI");
+        aiLabel.setText(R.string.phone_tab_demo);
         aiLabel.setTextColor(ThemeColors.get(this, R.attr.deTextDim));
         aiLabel.setTextSize(13);
         aiLabel.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -108,6 +110,10 @@ public class PhoneActivity extends BaseAndruavShasha {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
         indicatorLp.topMargin = dp(12);
         aiRow.addView(aiIndicator, indicatorLp);
+        mAiTabVisible = NativeUnitController.isExperimentalFeaturesEnabled(this);
+        if (!mAiTabVisible) {
+            aiRow.setVisibility(View.GONE);
+        }
         strip.addView(aiRow, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -131,7 +137,9 @@ public class PhoneActivity extends BaseAndruavShasha {
         mFragments[TAB_IMU] = new PhoneImuFragment();
         mFragments[TAB_GPS] = new PhoneGpsFragment();
         mFragments[TAB_SMS] = new PhoneSmsFragment();
-        mFragments[TAB_AI] = new PhoneAiFragment();
+        if (mAiTabVisible) {
+            mFragments[TAB_AI] = new PhoneAiFragment();
+        }
         selectTab(TAB_IMU);
     }
 
@@ -149,6 +157,7 @@ public class PhoneActivity extends BaseAndruavShasha {
         final FragmentTransaction tx = getSupportFragmentManager().beginTransaction();
         for (int i = 0; i < mFragments.length; i++) {
             final Fragment f = mFragments[i];
+            if (f == null) continue;
             if (i == index) {
                 if (f.isAdded()) tx.show(f); else tx.add(R.id.phone_content, f);
             } else if (f.isAdded()) {
@@ -199,6 +208,10 @@ public class PhoneActivity extends BaseAndruavShasha {
     @Override
     public void onResume() {
         super.onResume();
+        if (NativeUnitController.isExperimentalFeaturesEnabled(this) != mAiTabVisible) {
+            recreate();
+            return;
+        }
         AppThemes.recreateIfChanged(this, true);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         updateSmsDot();

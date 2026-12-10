@@ -15,6 +15,7 @@ import com.andruav.Constants;
 
 import ap.andruav_ap.R;
 import ap.andruav_ap.activities.AppThemes;
+import ap.andruav_ap.denative.NativeUnitController;
 
 /**
  * Created by mhefny on 2/27/17.
@@ -72,6 +73,7 @@ public class SettingsDrone extends AppCompatActivity {
 
         @Override
         public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
+            NativeUnitController.isExperimentalFeaturesEnabled(requireContext());
             setPreferencesFromResource(R.xml.pref_drone_root, rootKey);
 
             txtRCCamChannelNumber = findPreference("sw_cam_rc_num");

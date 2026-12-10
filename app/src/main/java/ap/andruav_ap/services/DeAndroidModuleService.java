@@ -280,13 +280,16 @@ public class DeAndroidModuleService extends Service {
         // mission-pin mapping; absent or disabled config means no provider.
         final DeIoGpioConfig deio_config = DeIoGpioConfig.load(this);
         DeIoGpioProvider deio_provider = null;
-        if (deio_config.enabled) {
+        if (deio_config.enabled && NativeUnitController.isExperimentalFeaturesEnabled(this)) {
             if (!deio_config.warnings.isEmpty()) {
                 Log.w(TAG, "de-io config: " + deio_config.warnings);
             }
             deio_provider = new DeIoGpioProvider(deio_config,
                     new DeIoSppConnector(deio_config.bt_mac), BuildConfig.VERSION_NAME);
             providers.add(deio_provider);
+            Log.i(TAG, "DE-IO gpio provider starting");
+        } else if (deio_config.enabled) {
+            Log.i(TAG, "DE-IO gpio provider skipped - experimental features off");
         }
         final CapabilityHost host = new CapabilityHost(module, providers);
         // Registers adverts + takes over invoke/event routing before the
