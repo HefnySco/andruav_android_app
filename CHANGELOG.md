@@ -1,7 +1,7 @@
 # Changelog: `Andruav_AP_Original` → `Andruav_AP_2026`
 
 This document summarizes what changed between the `Andruav_AP_Original` baseline
-(version 7.2.1, 2025-09-26) and `Andruav_AP_2026` (version 13.4.0, 2026-09-17).
+(version 7.2.1, 2025-09-26) and `Andruav_AP_2026` (version 15.0.52, 2026-12-10).
 
 It is written for users, not developers. If you want the full technical detail —
 commit hashes, file names, and the reasoning behind each change — the git history
@@ -31,7 +31,47 @@ For deeper write-ups of specific topics, see the [`wiki/`](wiki/) folder:
 | 12.0.0 | 2026-08-20 | Distribution moved to SourceForge |
 | 13.0.x | 2026-08-22/26 | Internationalization, home-screen info |
 | 13.1.x | 2026-09-12/17 | GPS injection, NTRIP/RTK, performance |
-| 13.4.0 (current) | 2026-09-17 | Link guardian, QR-code login, MAVLink update |
+| 13.4.0 | 2026-09-17 | Link guardian, QR-code login, MAVLink update |
+| 15.0.52 (current) | 2026-12-10 | Native GPS/RTK path, voice, FPV reliability, Experimental AI and DE-IO |
+
+---
+
+## v15.0.52 — December 2026 release (current)
+
+This release covers the changes since v15.0.9.
+
+- **GPS injection and RTK:** phone GPS injection now runs through the native
+  MAVLink stack. NTRIP settings feed correction data into the same path. The
+  Settings screen and the GPS tab show the flight-controller GPS type, the
+  injection state, and the NTRIP state.
+- **SMS mission control:** the phone keeps its configured SMS keywords in step
+  with the capability list it publishes. Mission triggers and SMS commands are
+  more reliable when keywords change while the app runs.
+- **Listen/Talk voice:** the main screen can open microphone and speaker audio
+  with a compatible ground station. Voice audio now works even when camera
+  streaming is off.
+- **FPV and camera reliability:** camera capture starts when streaming or
+  recording needs it, instead of running all the time. An idle video link no
+  longer blocks still photos. The FPV preview gives clearer stream, camera, and
+  error state information.
+- **Torch control:** the torch now uses the camera session that owns the
+  camera. It supports steady light and strobe control, and background AI camera
+  use no longer takes control away from the torch.
+- **Connection and module reliability:** the phone reports its presence to the
+  ground station more reliably. Background module start and restart handling is
+  stricter. Under memory pressure the app reduces camera work and stops
+  experimental AI modules before Android kills the app.
+
+### Experimental
+
+Experimental features are behind the new **Experimental features** switch in
+Settings. The switch is off by default. Keep it off for normal flying.
+
+- **AI demo tab:** when the switch is on, the Phone screen shows the Demo AI
+  tab. It can run perception, precision-landing, and tracker modules on the
+  phone. These modules are demonstration features in this release.
+- **DE-IO external hardware:** support for external GPIO and I2C sensor
+  hardware is also behind the same switch. It is experimental in this release.
 
 ---
 
@@ -114,7 +154,7 @@ Highlights:
 - **Sound toggle:** a speaker button on the home screen mutes sounds and
   text-to-speech.
 
-## v13.4.0 — always-on link and QR login (current)
+## v13.4.0 — always-on link and QR login
 
 - **Link guardian:** a dedicated background service now owns the server
   connection. It keeps the link alive, shows a single persistent status
