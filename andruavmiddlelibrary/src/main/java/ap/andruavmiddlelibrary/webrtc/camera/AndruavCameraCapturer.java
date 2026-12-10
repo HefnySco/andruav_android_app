@@ -114,6 +114,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     // resume instead (AN-0219). A headless still capture borrows the
     // same counter while it owns the device (AN-0221).
     private static final AtomicInteger sStreamClaims = new AtomicInteger();
+    private static final AtomicInteger sStreamCaptureClaims = new AtomicInteger();
     // The camera ids the stream claims sit on, as a multiset (several
     // capturers can claim the same id). A headless still refuses a
     // claimed camera instead of evicting the live session (AN-0221).
@@ -551,6 +552,10 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             return AndruavCameraControl.FLASH_DISABLED;
         }
         return flashMode;
+    }
+
+    public static boolean hasStreamCaptureClaim() {
+        return sStreamCaptureClaims.get() > 0;
     }
 
     /**
@@ -1417,6 +1422,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
             streamClaimed = true;
             claimedCameraId = cameraId;
             sStreamClaims.incrementAndGet();
+            sStreamCaptureClaims.incrementAndGet();
             synchronized (sStreamClaimedIds) {
                 final Integer count = sStreamClaimedIds.get(claimedCameraId);
                 sStreamClaimedIds.put(claimedCameraId, count == null ? 1 : count + 1);
@@ -1428,6 +1434,7 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
         if (streamClaimed) {
             streamClaimed = false;
             sStreamClaims.decrementAndGet();
+            sStreamCaptureClaims.decrementAndGet();
             synchronized (sStreamClaimedIds) {
                 final Integer count = sStreamClaimedIds.get(claimedCameraId);
                 if (count != null) {

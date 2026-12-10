@@ -108,6 +108,11 @@ final class TorchDriver implements PhoneOutput.RateDriver {
         return PLAN_BLINK;
     }
 
+    static boolean useFpvFlashPath(final boolean fpvServiceRunning,
+                                   final boolean streamCaptureClaimed) {
+        return fpvServiceRunning && streamCaptureClaimed;
+    }
+
     private synchronized void _start_blink(final double hz, final int duty) {
         final long period_ms = (long) (1000.0 / hz);
         final long lit_ms = Math.max(40L, (long) (period_ms * duty / 1024.0));
@@ -151,7 +156,8 @@ final class TorchDriver implements PhoneOutput.RateDriver {
                 err)) {
             return err[0];
         }
-        if (App.isFPVStreamingServiceRunning()) {
+        if (useFpvFlashPath(App.isFPVStreamingServiceRunning(),
+                AndruavCameraCapturer.hasStreamCaptureClaim())) {
             // FPV is up but its session still opens (the bus capturer
             // yielded for it): the event stores the flash on the stream
             // capturer so the session comes up with the torch set.

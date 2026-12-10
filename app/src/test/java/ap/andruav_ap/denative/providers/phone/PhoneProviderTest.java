@@ -266,6 +266,14 @@ public class PhoneProviderTest {
     }
 
     @Test
+    public void torchFpvPathRequiresStreamCameraClaim() {
+        assertFalse(TorchDriver.useFpvFlashPath(false, false));
+        assertFalse(TorchDriver.useFpvFlashPath(false, true));
+        assertFalse(TorchDriver.useFpvFlashPath(true, false));
+        assertTrue(TorchDriver.useFpvFlashPath(true, true));
+    }
+
+    @Test
     public void strobeTakesPeriodAndDutyPercent() throws Exception {
         final PhoneProvider provider = makeProvider();
         final JSONObject actions = ((JSONObject) provider.adverts().get(0)).getJSONObject("actions");

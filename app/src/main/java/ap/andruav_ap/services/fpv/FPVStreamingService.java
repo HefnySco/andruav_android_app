@@ -49,6 +49,7 @@ import ap.andruavmiddlelibrary.factory.io.FileHelper;
 import ap.andruavmiddlelibrary.factory.util.Time_Helper;
 import ap.andruavmiddlelibrary.preference.Preference;
 import ap.andruavmiddlelibrary.webrtc.IRTCListener;
+import ap.andruavmiddlelibrary.webrtc.camera.AndruavCameraCapturer;
 import ap.andruavmiddlelibrary.webrtc.camera.AndruavCameraControl;
 import ap.andruavmiddlelibrary.webrtc.classes.AndruavVideoFileRenderer;
 import ap.andruavmiddlelibrary.webrtc.classes.PeerConnectionManager;
@@ -292,7 +293,9 @@ public class FPVStreamingService extends Service implements IRTCListener, VideoS
 
         switch (a7adath_FPV_CMD.CMD_ID) {
             case Event_FPV_CMD.FPV_CMD_FLASHCAM:
-                mPeerConnectionManager.setFlash(a7adath_FPV_CMD.ACT ? AndruavCameraControl.FLASH_ON : AndruavCameraControl.FLASH_OFF);
+                if (AndruavCameraCapturer.hasStreamCaptureClaim()) {
+                    mPeerConnectionManager.setFlash(a7adath_FPV_CMD.ACT ? AndruavCameraControl.FLASH_ON : AndruavCameraControl.FLASH_OFF);
+                }
                 break;
 
             case Event_FPV_CMD.FPV_CMD_SWITCHCAM:
