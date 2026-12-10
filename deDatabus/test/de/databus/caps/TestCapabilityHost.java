@@ -111,6 +111,16 @@ class TestCapabilityHost {
                 .put("d", d).put("n", nonce).put("ed", payload));
     }
 
+    /** eventMsg with an explicit routing type: a mission emit leaves
+     *  de_comm through forwardCommandsToModules stamped ty "i". */
+    private static JSONObject eventMsg(String routing_type, String d, String nonce, JSONObject payload) {
+        return new JSONObject()
+                .put(INTERMODULE_ROUTING_TYPE, routing_type)
+                .put(ANDRUAV_PROTOCOL_MESSAGE_TYPE, TYPE_AndruavMessage_Sync_EventFire)
+                .put(ANDRUAV_PROTOCOL_MESSAGE_CMD, new JSONObject()
+                        .put("d", d).put("n", nonce).put("ed", payload));
+    }
+
     /** JSON header + NUL terminator, as de_comm puts it on the wire. */
     private static void feed(CModule module, JSONObject jMsg) {
         byte[] json = jMsg.toString().getBytes(StandardCharsets.UTF_8);
@@ -190,6 +200,46 @@ class TestCapabilityHost {
 
         // a foreign namespace is not delivered either
         feed(module, eventMsg("other.ping", "n9", new JSONObject()));
+        assertEquals(2, provider.events.get());
+    }
+
+    @Test
+    void individual_routed_events_are_delivered_and_other_routing_is_dropped() {
+        RecordingModule module = new RecordingModule();
+        EchoProvider provider = new EchoProvider();
+        CapabilityHost host = new CapabilityHost(module, Collections.singletonList(provider));
+        host.start();
+
+        // AN-0249: a mission emit reaches the phone with ty "i"
+        feed(module, eventMsg(CMD_COMM_INDIVIDUAL, "test_echo.ping", "i1",
+                new JSONObject().put("k", 7)));
+        assertEquals(1, provider.events.get());
+        assertEquals("test_echo.ping", provider.lastEventName);
+        assertEquals("i1", provider.lastEventNonce);
+        assertEquals(7, provider.lastEventPayload.getInt("k"));
+
+        // dedupe still applies on the individual path
+        feed(module, eventMsg(CMD_COMM_INDIVIDUAL, "test_echo.ping", "i1",
+                new JSONObject().put("k", 7)));
+        assertEquals(1, provider.events.get());
+
+        // self-echo still applies on the individual path
+        String nonce = host.fireEvent("test_echo", "pong", new JSONObject());
+        feed(module, eventMsg(CMD_COMM_INDIVIDUAL, "test_echo.pong", nonce, new JSONObject()));
+        assertEquals(1, provider.events.get());
+
+        // intermodule routing still delivers
+        feed(module, eventMsg(CMD_TYPE_INTERMODULE, "test_echo.ping", "u1", new JSONObject()));
+        assertEquals(2, provider.events.get());
+
+        // system routing never delivers
+        feed(module, eventMsg(CMD_TYPE_SYSTEM_MSG, "test_echo.ping", "s1", new JSONObject()));
+        assertEquals(2, provider.events.get());
+
+        // no routing field never delivers
+        JSONObject bare = eventMsg("test_echo.ping", "b1", new JSONObject());
+        bare.remove(INTERMODULE_ROUTING_TYPE);
+        feed(module, bare);
         assertEquals(2, provider.events.get());
     }
 

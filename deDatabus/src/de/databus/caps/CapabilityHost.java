@@ -122,14 +122,18 @@ public class CapabilityHost implements CModule.OnReceiveCallback {
         return nonce;
     }
 
-    /** CModule.OnReceiveCallback: consumes Sync_EventFire (1061,
-     *  intermodule) for owned namespaces with "d|n" nonce dedupe.
-     *  Payload is cmd.ed, then cmd.m, then {}. Runs on the module's
-     *  receive thread - providers must not block. */
+    /** CModule.OnReceiveCallback: consumes Sync_EventFire (1061) for
+     *  owned namespaces with "d|n" nonce dedupe. Both intermodule
+     *  ("uv") and individual ("i") routing deliver: a mission emit
+     *  reaches the modules through de_comm's forwardCommandsToModules,
+     *  which stamps ty "i" (AN-0249). Payload is cmd.ed, then cmd.m,
+     *  then {}. Runs on the module's receive thread - providers must
+     *  not block. */
     @Override
     public void onReceive(byte[] message, int len, JSONObject jMsg) {
         if (jMsg.optInt(ANDRUAV_PROTOCOL_MESSAGE_TYPE) != TYPE_AndruavMessage_Sync_EventFire) return;
-        if (!CMD_TYPE_INTERMODULE.equals(jMsg.optString(INTERMODULE_ROUTING_TYPE))) return;
+        final String routing_type = jMsg.optString(INTERMODULE_ROUTING_TYPE);
+        if (!CMD_TYPE_INTERMODULE.equals(routing_type) && !CMD_COMM_INDIVIDUAL.equals(routing_type)) return;
         Object cmdObj = jMsg.opt(ANDRUAV_PROTOCOL_MESSAGE_CMD);
         if (!(cmdObj instanceof JSONObject)) return;
         JSONObject cmd = (JSONObject) cmdObj;
