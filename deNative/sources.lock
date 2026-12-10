@@ -4,12 +4,12 @@
 # Every pinned commit is tagged andruav-pin-<sha8> in its repo (and in de_common
 # for the gitlink) so it stays fetchable; see deNative/sync_sources.sh.
 # URLs are the private prv_* repos until the public release (see AGENTS.md).
-#   droneengage_communication_pro = A3/DE-0012 + DE-0017 compat fixes (de_comm)
+#   droneengage_communication_pro = GL-0441 10DEC freeze (de_comm 4.6.58)
 #   droneengage_mavlink           = A4/MV-0019 (de_mavlink)
 #   droneengage_yolo_ai_generic   = AN-0200 + AN-0203 (de_perceive, onnx/litert + frame bus)
 #   droneengage_precision_landing = AN-0207 (de_precland, frame bus input)
 #   droneengage_visual_tracker    = AN-0204 (de_tracker, frame bus input)
-droneengage_communication_pro git@github.com:HefnySco/prv_drone_engage_communication.git b9101f268cb4eaaa38920dfd5a8ea4f56b678666
+droneengage_communication_pro git@github.com:HefnySco/prv_drone_engage_communication.git bda3bb0c6e4b435da723a1abbf03fc4d42e7a536
 droneengage_mavlink git@github.com:HefnySco/prv_droneengage_mavlink.git fd5721c48ab0feeb727a38ae835223081d2ed2dc
 droneengage_yolo_ai_generic git@github.com:HefnySco/de_yolo_ai_generic.git 39b0e718eb81d781d93d701226f0c4f196a4c786
 droneengage_precision_landing git@github.com:HefnySco/prv_droneengage_precision_landing.git ea3bceb96c4d89bf3e7b1d1d65162efffdec3d38
