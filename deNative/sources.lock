@@ -4,14 +4,14 @@
 # Every pinned commit is tagged andruav-pin-<sha8> in its repo (and in de_common
 # for the gitlink) so it stays fetchable; see deNative/sync_sources.sh.
 # URLs are the private prv_* repos until the public release (see AGENTS.md).
-#   droneengage_communication_pro = GL-0441 10DEC freeze (de_comm 4.6.58)
-#   droneengage_mavlink           = A4/MV-0019 (de_mavlink)
-#   droneengage_yolo_ai_generic   = AN-0200 + AN-0203 (de_perceive, onnx/litert + frame bus)
-#   droneengage_precision_landing = AN-0207 (de_precland, frame bus input)
-#   droneengage_visual_tracker    = AN-0204 (de_tracker, frame bus input)
-droneengage_communication_pro git@github.com:HefnySco/prv_drone_engage_communication.git bda3bb0c6e4b435da723a1abbf03fc4d42e7a536
-droneengage_mavlink git@github.com:HefnySco/prv_droneengage_mavlink.git fd5721c48ab0feeb727a38ae835223081d2ed2dc
-droneengage_yolo_ai_generic git@github.com:HefnySco/de_yolo_ai_generic.git 39b0e718eb81d781d93d701226f0c4f196a4c786
-droneengage_precision_landing git@github.com:HefnySco/prv_droneengage_precision_landing.git ea3bceb96c4d89bf3e7b1d1d65162efffdec3d38
-droneengage_visual_tracker git@github.com:HefnySco/de_visual_tracking.git 16b52fcdd5b2224aaa509b70c7a7a5eeb8a905c2
+#   droneengage_communication_pro = GL-0476 clean module stops (de_comm 4.6.71)
+#   droneengage_mavlink           = GL-0477 restart-safe module state (de_mavlink 7.5.68)
+#   droneengage_yolo_ai_generic   = GL-0477 restart-safe module state (de_perceive 2.0.1)
+#   droneengage_precision_landing = GL-0477 restart-safe module state (de_precland 1.3.26)
+#   droneengage_visual_tracker    = GL-0477 restart-safe module state (de_tracker 1.10.31)
+droneengage_communication_pro git@github.com:HefnySco/prv_drone_engage_communication.git d7719c9536d7dab99504a0bb4c46bbd161e3a6cb
+droneengage_mavlink git@github.com:HefnySco/prv_droneengage_mavlink.git a401cb2215c8c135bb38224924692e630ab38da7
+droneengage_yolo_ai_generic git@github.com:HefnySco/de_yolo_ai_generic.git efe96cf00e31d9eb2a0f6dd5007578816ce5613d
+droneengage_precision_landing git@github.com:HefnySco/prv_droneengage_precision_landing.git 2f2479ee235f723976191e5315ba59d9c0623228
+droneengage_visual_tracker git@github.com:HefnySco/de_visual_tracking.git d20490b8ef7871ff5383d2bd2dace73d866c39f1
 de_common git@github.com:HefnySco/droneengage_common.git
