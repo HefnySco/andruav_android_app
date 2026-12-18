@@ -39,6 +39,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <linux/futex.h>
+#include <climits>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -283,6 +285,12 @@ public:
         slot->seq_end     = seq;
         std::atomic_thread_fence(std::memory_order_release);
         ring->write_seq.store(seq, std::memory_order_release);
+        // AN-0260: wake every reader sleeping on the low 32 bits of
+        // write_seq (de_common CA-0051 waitNext, FUTEX_WAIT). Without it a
+        // reader sleeps its whole read timeout - de_tracker got 2 fps.
+        // The plain (non-private) op: the readers live in other processes.
+        ::syscall(SYS_futex, reinterpret_cast<uint32_t*>(&ring->write_seq),
+                  FUTEX_WAKE, static_cast<uint32_t>(INT_MAX), nullptr, nullptr, 0);
         return payload_len == len;
     }
 
