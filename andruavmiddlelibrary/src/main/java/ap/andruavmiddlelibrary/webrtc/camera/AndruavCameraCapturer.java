@@ -1077,6 +1077,14 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     private void onTrackTargetBox(final float x, final float y,
                                   final float w, final float h) {
         checkIsOnCameraThread();
+        // AN-0262: the Demo tab LOCK ZOOM switch - off ignores the boxes
+        // for the zoom, and a held zoom returns to the full view
+        if (!ap.andruavmiddlelibrary.preference.Preference.isLockZoomEnabled(null)) {
+            if (lockZoom != null && lockZoom.zoomed()) {
+                onTrackTargetLost();
+            }
+            return;
+        }
         ensureLockZoom();
         lockZoom.onTargetBox(x, y, w, h, System.nanoTime() / 1000000L);
         onTrackTick(System.nanoTime() / 1000000L);

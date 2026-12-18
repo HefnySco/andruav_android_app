@@ -31,6 +31,15 @@ public class Preference {
     }
 
 
+    /** AN-0262: the stream zooms on the de_tracker lock (AN-0205); default on. */
+    public static boolean isLockZoomEnabled(final android.content.ContextWrapper contextWrapper) {
+        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "lock_zoom_enabled", true);
+    }
+
+    public static void setLockZoomEnabled(final android.content.ContextWrapper contextWrapper, final boolean bEnabled) {
+        SharedPreferenceHelper.writeSavedPreference(PREFS_COUNT, contextWrapper, "lock_zoom_enabled", bEnabled);
+    }
+
     public static boolean isAutoStart(final android.content.ContextWrapper contextWrapper) {
         return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "vyqtl51lG0OWxf64b1j37g", false);
     }

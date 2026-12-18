@@ -117,6 +117,11 @@ public class PhoneAiFragment extends Fragment {
 
         card.addView(switchRow("ENABLE", "the module may run at all", "enable", module));
         card.addView(switchRow("AUTO-START", "starts with the native stack", "autostart", module));
+        if (module == DeUnitSupervisor.Module.DE_TRACKER) {
+            // AN-0262: the video zooms on the locked target (AN-0205)
+            card.addView(switchRow("LOCK ZOOM", "the video zooms on the locked target",
+                    "lockzoom", module));
+        }
 
         renderModuleState(card, module);
         return card;
@@ -169,6 +174,9 @@ public class PhoneAiFragment extends Fragment {
     ////////// state
 
     private boolean readSwitch(final DeUnitSupervisor.Module module, final String kind) {
+        if ("lockzoom".equals(kind)) {
+            return ap.andruavmiddlelibrary.preference.Preference.isLockZoomEnabled(null);
+        }
         return "enable".equals(kind)
                 ? NativeUnitController.isModuleEnabled(requireContext(), module)
                 : NativeUnitController.isModuleAutoStart(requireContext(), module);
@@ -183,7 +191,9 @@ public class PhoneAiFragment extends Fragment {
             return;
         }
         final boolean on = !readSwitch(module, kind);
-        if ("enable".equals(kind)) {
+        if ("lockzoom".equals(kind)) {
+            ap.andruavmiddlelibrary.preference.Preference.setLockZoomEnabled(null, on);
+        } else if ("enable".equals(kind)) {
             NativeUnitController.applyModuleEnabled(requireContext(), module, on);
             if (!on) {
                 // AN-0227: one press, two effects - ENABLE off also forces
@@ -240,6 +250,10 @@ public class PhoneAiFragment extends Fragment {
             applyToggle(autostart,
                     NativeUnitController.isModuleAutoStart(requireContext(), module));
             autostart.setAlpha(enabled ? 1.0f : 0.35f);
+        }
+        final TextView lockzoom = card.findViewWithTag("lockzoom");
+        if (lockzoom != null) {
+            applyToggle(lockzoom, ap.andruavmiddlelibrary.preference.Preference.isLockZoomEnabled(null));
         }
     }
 
