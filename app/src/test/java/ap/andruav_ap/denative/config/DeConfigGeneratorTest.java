@@ -1,14 +1,24 @@
 package ap.andruav_ap.denative.config;
 
 import org.json.JSONObject;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /** Golden tests for the generated de_mavlink config seeds (AN-0168). */
 public class DeConfigGeneratorTest {
+
+    @Rule
+    public final TemporaryFolder mFolder = new TemporaryFolder();
 
     private static DeConfigSettings settings() {
         DeConfigSettings s = new DeConfigSettings();
@@ -85,6 +95,37 @@ public class DeConfigGeneratorTest {
         assertTrue(DeConfigGenerator.ntripOnlyChange(
                 "{\"other\": 1}",
                 DeConfigGenerator.mavlinkConfigText("{\"other\": 1}", true, "rtl", settings())));
+    }
+
+    @Test
+    public void overrideConfigIsTheEffectiveConfig() throws Exception {
+        // DeModuleService copies the override into the module dir on every
+        // START. The generator must expect that exact text, or each
+        // preference write restarts de_comm and de_mavlink.
+        final File root = mFolder.newFolder("de_override");
+        final File dir = new File(root, DeConfigGenerator.COMM);
+        assertTrue(dir.mkdirs());
+        final String override = "{\n  \"unitID\": \"caf\u00e9\"\n}\n";
+        Files.write(new File(dir, "de_comm.config.module.json").toPath(),
+                override.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(override, DeConfigGenerator.effectiveConfigText(
+                DeConfigGenerator.overrideConfigFile(root, DeConfigGenerator.COMM), "{}"));
+    }
+
+    @Test
+    public void generatedConfigIsUsedWithoutAnOverride() throws Exception {
+        final File root = mFolder.newFolder("de_override");
+        // an override of another module, or of de_comm.local only, does
+        // not replace the module config
+        final File dir = new File(root, DeConfigGenerator.COMM);
+        assertTrue(dir.mkdirs());
+        assertTrue(new File(dir, "de_comm.local").createNewFile());
+
+        assertNull(DeConfigGenerator.overrideConfigFile(root, DeConfigGenerator.COMM));
+        assertNull(DeConfigGenerator.overrideConfigFile(root, DeConfigGenerator.MAVLINK));
+        assertNull(DeConfigGenerator.overrideConfigFile(null, DeConfigGenerator.COMM));
+        assertEquals("{}", DeConfigGenerator.effectiveConfigText(null, "{}"));
     }
 
     @Test

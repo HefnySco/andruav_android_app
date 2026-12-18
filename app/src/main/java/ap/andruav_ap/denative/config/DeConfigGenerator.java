@@ -332,21 +332,51 @@ public final class DeConfigGenerator {
         return s;
     }
 
+    /** The override file DeModuleService copies over this module's config
+     *  on every START, or null when there is none. */
+    static File overrideConfigFile(final File overrideRoot, final String module) {
+        if (overrideRoot == null) {
+            return null;
+        }
+        final File file = new File(new File(overrideRoot, module), module + ".config.module.json");
+        return file.isFile() ? file : null;
+    }
+
     /**
-     * Regenerates both modules' files. Only files whose content changed are
-     * rewritten.
+     * The config text the module really runs with: the override file when
+     * there is one, else the generated text. Without this, the generated
+     * text never matched the file an override left in the module dir, so
+     * every preference write restarted the module.
+     */
+    static String effectiveConfigText(final File overrideFile, final String generated) {
+        if (overrideFile == null) {
+            return generated;
+        }
+        try {
+            return readPrivate(overrideFile);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot read " + overrideFile + " - using the generated config", e);
+            return generated;
+        }
+    }
+
+    /**
+     * Regenerates the modules' files. Only files whose content changed are
+     * rewritten. A module with a de_override config keeps that config.
      *
      * @return the modules whose files changed (and so need a restart)
      */
     public static List<String> regenerate(Context context) {
         DeConfigSettings s = readSettings();
         List<String> changed = new ArrayList<>();
+        final File overrideRoot = context.getExternalFilesDir("de_override");
         try {
             // de_comm's .local belongs to de_comm (party_id, module_key);
             // only reset the module json to the stock template, which also
             // drops connection info an older build wrote there.
             boolean comm = writePrivate(new File(moduleDir(context, COMM), COMM + ".config.module.json"),
-                    asset(context, COMM));
+                    effectiveConfigText(overrideConfigFile(overrideRoot, COMM),
+                            asset(context, COMM)));
             final boolean commArgs = writePrivate(new File(moduleDir(context, COMM), ARGS_DIGEST),
                     digest(DeConfigWriter.commArgs(s)));
             comm |= commArgs;
@@ -363,10 +393,14 @@ public final class DeConfigGenerator {
             // file with the ntrip_* members stripped out of both sides.
             final File mavConfigFile =
                     new File(moduleDir(context, MAVLINK), MAVLINK + ".config.module.json");
-            final String newMavConfig =
-                    mavlinkConfigText(asset(context, MAVLINK), failsafeOn, failsafeMode, s);
+            final File mavOverride = overrideConfigFile(overrideRoot, MAVLINK);
+            final String newMavConfig = effectiveConfigText(mavOverride,
+                    mavlinkConfigText(asset(context, MAVLINK), failsafeOn, failsafeMode, s));
             final String oldMavConfig = readPrivate(mavConfigFile);
-            final boolean ntripOnly = ntripOnlyChange(oldMavConfig, newMavConfig);
+            // The live NTRIP apply sends the preference values, which an
+            // override replaces - a changed override restarts the module.
+            final boolean ntripOnly = mavOverride == null
+                    && ntripOnlyChange(oldMavConfig, newMavConfig);
             final boolean mavConfigWritten = writePrivate(mavConfigFile, newMavConfig);
             final boolean mavArgs = writePrivate(new File(moduleDir(context, MAVLINK), ARGS_DIGEST),
                     digest(DeConfigWriter.mavlinkArgs(s), s.fcType + "", s.fcBaud + "", s.fcBtMac,
@@ -379,15 +413,18 @@ public final class DeConfigGenerator {
                     ap.andruav_ap.denative.framebus.FrameBusConfig.load(context).socketPath;
             final boolean perceive = writePrivate(
                     new File(moduleDir(context, PERCEIVE), PERCEIVE + ".config.module.json"),
-                    perceiveConfigText(asset(context, PERCEIVE), busSocketPath));
+                    effectiveConfigText(overrideConfigFile(overrideRoot, PERCEIVE),
+                            perceiveConfigText(asset(context, PERCEIVE), busSocketPath)));
             // de_precland (AN-0207): same frame-bus socket seeding.
             final boolean precland = writePrivate(
                     new File(moduleDir(context, PRECLAND), PRECLAND + ".config.module.json"),
-                    preclandConfigText(asset(context, PRECLAND), busSocketPath));
+                    effectiveConfigText(overrideConfigFile(overrideRoot, PRECLAND),
+                            preclandConfigText(asset(context, PRECLAND), busSocketPath)));
             // de_tracker (AN-0204): same frame-bus socket seeding.
             final boolean tracker = writePrivate(
                     new File(moduleDir(context, TRACKER), TRACKER + ".config.module.json"),
-                    trackerConfigText(asset(context, TRACKER), busSocketPath));
+                    effectiveConfigText(overrideConfigFile(overrideRoot, TRACKER),
+                            trackerConfigText(asset(context, TRACKER), busSocketPath)));
             Log.i(TAG, "regenerate: comm=" + comm + "(args=" + commArgs + ")"
                     + " mav=" + mav + "(file=" + mavConfigWritten
                     + " args=" + mavArgs + " ntripOnly=" + ntripOnly + ")"
