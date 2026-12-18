@@ -169,7 +169,7 @@ public class Preference {
     public static String getAuthServerURL(final android.content.ContextWrapper contextWrapper) {
 
         AndruavEngine.getPreference().getContext().getString(R.string.pref_ws_URL);
-        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "afxrzG4B", AndruavEngine.getPreference().getContext().getString(R.string.pref_auth_URL));
+        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "afxrzG4B", AndruavEngine.getPreference().getContext().getString(R.string.pref_auth_URL)).trim();
     }
 
     public static void setAuthServerURL(final android.content.ContextWrapper contextWrapper, String webserverURL) {
@@ -193,7 +193,7 @@ public class Preference {
      * with the cloud defaults whenever the Andruav Cloud Server toggle is ON.
      */
     public static String getLocalServerURL(final android.content.ContextWrapper contextWrapper) {
-        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "qL9xVmTzR4", AndruavEngine.getPreference().getContext().getString(R.string.pref_auth_URL));
+        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "qL9xVmTzR4", AndruavEngine.getPreference().getContext().getString(R.string.pref_auth_URL)).trim();
     }
 
     public static void setLocalServerURL(final android.content.ContextWrapper contextWrapper, String webserverURL) {
@@ -228,7 +228,7 @@ public class Preference {
      * @return
      */
     public static String getWebServerURL(final android.content.ContextWrapper contextWrapper) {
-        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "wfxrzG4B", AndruavEngine.getPreference().getContext().getString(R.string.pref_ws_URL));
+        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "wfxrzG4B", AndruavEngine.getPreference().getContext().getString(R.string.pref_ws_URL)).trim();
     }
 
     /***
@@ -489,7 +489,7 @@ public class Preference {
     }
 
     public static String getNtripHost(final android.content.ContextWrapper contextWrapper) {
-        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "ntrip_host", "");
+        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "ntrip_host", "").trim();
     }
 
     public static void setNtripHost(final android.content.ContextWrapper contextWrapper, final String host) {
@@ -788,7 +788,7 @@ public class Preference {
     }
 
     public static String getFCBDroneTCPServerIP(final android.content.ContextWrapper contextWrapper) {
-        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "z9bAf1rB8kqB", "10.1.1.1");
+        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "z9bAf1rB8kqB", "10.1.1.1").trim();
     }
 
     public static void setFCBDroneTCPServerIP(final android.content.ContextWrapper contextWrapper, String tcpServerIP) {
@@ -1197,7 +1197,7 @@ public class Preference {
 
 
     public static String getSTUNServer(final android.content.ContextWrapper contextWrapper) {
-        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "ufcQwjT6FEe", "");
+        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "ufcQwjT6FEe", "").trim();
     }
 
     public static void setSTUNServer(final android.content.ContextWrapper contextWrapper, String stunServer) {
