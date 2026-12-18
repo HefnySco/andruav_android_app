@@ -50,7 +50,7 @@
         "tracking_camera_direction": 2,
         "crosshair": false,
         // no de_camera module on the phone - overlay drawing stays off
-        "de_camera_draw": false,
+        "de_camera_draw": true,
         // max frame-area fraction a tracked box may cover before the track
         // input is downscaled (bounds the CSRT/KCF working set); 0 = off
         "max_template_fraction": 0.25
