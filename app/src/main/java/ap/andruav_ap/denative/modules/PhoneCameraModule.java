@@ -68,6 +68,15 @@ public final class PhoneCameraModule {
         default java.util.Set<String> channelKeys() {
             return java.util.Collections.emptySet();
         }
+
+        /**
+         * AN-0259: display name of the camera the stream captures now, or
+         * null when idle. A camera switch changes it; the list entry id
+         * stays, because it is the WebRTC track id the GCS dials.
+         */
+        default String liveName() {
+            return null;
+        }
     }
 
     /** Writes the registration fields onto the module ID message. */
@@ -184,7 +193,9 @@ public final class PhoneCameraModule {
             changed = true;
         }
 
-        final JSONArray list = usable ? entries(m_cameras.list()) : new JSONArray();
+        final JSONArray list = usable
+                ? withLiveName(entries(m_cameras.list()), m_cameras.liveName())
+                : new JSONArray();
         final String text = list.toString();
         if (changed || !text.equals(m_last_list)) {
             m_last_list = text;
@@ -197,6 +208,28 @@ public final class PhoneCameraModule {
             changed = true;
         }
         return changed;
+    }
+
+    /**
+     * AN-0259: copies of the entries with "ln" set to the live camera name;
+     * the source entries are the app's stored list and stay unchanged. The
+     * phone has one stream, so every entry is that stream.
+     */
+    static JSONArray withLiveName(final JSONArray list, final String liveName) {
+        if (liveName == null || liveName.isEmpty()) return list;
+        final JSONArray out = new JSONArray();
+        for (int i = 0; i < list.length(); i++) {
+            final JSONObject entry = list.optJSONObject(i);
+            if (entry == null) continue;
+            try {
+                final JSONObject copy = new JSONObject(entry.toString());
+                copy.put("ln", liveName);
+                out.put(copy);
+            } catch (org.json.JSONException e) {
+                out.put(entry);
+            }
+        }
+        return out;
     }
 
     /** Every string field of every camera entry counts as a target name. */

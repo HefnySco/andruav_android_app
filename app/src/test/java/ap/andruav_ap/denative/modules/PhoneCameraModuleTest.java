@@ -228,6 +228,51 @@ public class PhoneCameraModuleTest {
     }
 
     @Test
+    public void liveCameraNameFollowsASwitchAndKeepsTheId() throws Exception {
+        final String[] live = {null};
+        final JSONArray stored = new JSONArray().put(entry("front").put("ln", "camera 1"));
+        final PhoneCameraModule camera = new PhoneCameraModule(new PhoneCameraModule.Cameras() {
+            @Override
+            public boolean usable() {
+                return true;
+            }
+
+            @Override
+            public JSONArray list() {
+                return stored;
+            }
+
+            @Override
+            public String liveName() {
+                return live[0];
+            }
+        }, new PhoneCameraModule.Registrar() {
+            @Override
+            public void addFeature(String feature) {
+            }
+
+            @Override
+            public void setCameraList(JSONArray cameras) {
+                mLists.add(cameras);
+            }
+        });
+        // idle: the entry goes out as stored
+        assertTrue(camera.refresh());
+        assertEquals("camera 1", mLists.get(0).optJSONObject(0).optString("ln"));
+        // the stream switched to camera 0: the name follows, the id stays
+        live[0] = "camera 0";
+        assertTrue(camera.refresh());
+        assertEquals(2, mLists.size());
+        assertEquals("camera 0", mLists.get(1).optJSONObject(0).optString("ln"));
+        assertEquals("front", mLists.get(1).optJSONObject(0).optString("id"));
+        // the app's stored entry is not changed
+        assertEquals("camera 1", stored.optJSONObject(0).optString("ln"));
+        // no change, nothing re-sent
+        assertFalse(camera.refresh());
+        assertEquals(2, mLists.size());
+    }
+
+    @Test
     public void overlayForAnyPhoneCameraKeyLandsAfterASwitch() throws Exception {
         ap.andruavmiddlelibrary.webrtc.camera.OverlayShapeStore.resetForTest();
         try {

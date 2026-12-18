@@ -402,6 +402,19 @@ public class DeAndroidModuleService extends Service {
                                     }
                                     return keys;
                                 }
+
+                                @Override
+                                public String liveName() {
+                                    final ap.andruav_ap.services.fpv.CameraController controller =
+                                            ap.andruav_ap.services.fpv.CameraController.getInstance();
+                                    final String key = controller.activeChannelKey();
+                                    if (key == null) return null;
+                                    for (final ap.andruav_ap.denative.providers.camera.CameraBackend.CameraChannel c
+                                            : controller.channels()) {
+                                        if (key.equals(c.key)) return c.name;
+                                    }
+                                    return null;
+                                }
                             });
                 }
                 // Socket is up: start the location feed + 1 Hz emitter.
