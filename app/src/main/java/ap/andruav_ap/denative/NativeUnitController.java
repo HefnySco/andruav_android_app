@@ -451,9 +451,9 @@ public final class NativeUnitController {
     }
 
     /** The ENABLE write path the AI tab uses: persist, stop a running
-     *  module on disable, then keep the frame bus in step. Enabling is
-     *  deferred - the module joins on the next stack start (or on a
-     *  web-driven auto-start flip handled by DeConfigSync). */
+     *  module on disable, then keep the frame bus in step. AN-0254: an
+     *  enable while the stack runs starts the module at once; with the
+     *  stack down the module joins on the next stack start (AUTO-START). */
     public static void applyModuleEnabled(final Context context,
                                           final DeUnitSupervisor.Module module,
                                           final boolean enabled) {
@@ -465,6 +465,18 @@ public final class NativeUnitController {
             DeUnitSupervisor.get().stop(module);
         }
         syncFrameBusConsumers(app);
+        if (startOnEnable(enabled && isAiModule(module) && isModuleEnabled(app, module),
+                isNativeStackActive(),
+                ap.andruav_ap.denative.framebus.FrameBusConfig.load(app).enabled)) {
+            DeUnitSupervisor.get().start(module);
+        }
+    }
+
+    /** AN-0254: ENABLE on starts the module at once only while the native
+     *  stack runs and the frame bus (its frame source) is enabled. */
+    static boolean startOnEnable(final boolean enabled, final boolean stackActive,
+                                 final boolean busEnabled) {
+        return enabled && stackActive && busEnabled;
     }
 
     /** The AUTO-START write path - persist only; DeConfigSync sees the
