@@ -11,7 +11,7 @@
 #   droneengage_visual_tracker    = GL-0479 local config second-start fix (de_tracker 1.10.32)
 droneengage_communication_pro git@github.com:HefnySco/prv_drone_engage_communication.git 4d080412aab16ce7025da78c647e4b0f98c390f8
 droneengage_mavlink git@github.com:HefnySco/prv_droneengage_mavlink.git abe4aeb30d1f0815575cca68b6759cc3d8f26a20
-droneengage_yolo_ai_generic git@github.com:HefnySco/de_yolo_ai_generic.git d74d1aa5bc2ea0d106d3846f400fd521f0ce6d44
+droneengage_yolo_ai_generic git@github.com:HefnySco/de_yolo_ai_generic.git 0ce55a19036f4b9abacf274dde6bbd762da221e3
 droneengage_precision_landing git@github.com:HefnySco/prv_droneengage_precision_landing.git 64fc592354cd804098ec6e171630995724cf50a7
 droneengage_visual_tracker git@github.com:HefnySco/de_visual_tracking.git 15d445ab6bcb35dece2c353fba743b4656c7b1eb
 de_common git@github.com:HefnySco/droneengage_common.git

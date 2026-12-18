@@ -166,6 +166,68 @@ public class DeConfigGeneratorTest {
         }
     }
 
+    private static final String PERCEIVE_TEMPLATE =
+            "{\"frame_bus_socket\": \"\",\n"
+            + "    // Auto-enable detection on startup\n"
+            + "    \"auto_enable_detection\": true,\n"
+            + "    \"class_names\" : [\n"
+            + "    \"person\", \"bicycle\", \"car\",\n"
+            + "    \"traffic light\"\n"
+            + "    ]\n"
+            + "}";
+
+    private static JSONObject perceive(final String template, final int mode, final String classes)
+            throws Exception {
+        return new JSONObject(DeConfigGenerator.perceiveConfigText(
+                template.replace("    // Auto-enable detection on startup\n", ""),
+                "/data/bus.sock", mode, classes));
+    }
+
+    @Test
+    public void perceiveDefaultOffAllAndListSeedTheStartKeys() throws Exception {
+        final int off = ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_OFF;
+        final int all = ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_ALL;
+        final int list = ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_LIST;
+
+        JSONObject c = perceive(PERCEIVE_TEMPLATE, off, "person");
+        assertFalse(c.getBoolean("auto_enable_detection"));
+        assertEquals(0, c.getJSONArray("auto_enable_classes").length());
+        assertEquals("/data/bus.sock", c.getString("frame_bus_socket"));
+
+        c = perceive(PERCEIVE_TEMPLATE, all, "person");
+        assertTrue(c.getBoolean("auto_enable_detection"));
+        assertEquals(0, c.getJSONArray("auto_enable_classes").length());
+
+        c = perceive(PERCEIVE_TEMPLATE, list, " person, traffic light ,person,");
+        assertTrue(c.getBoolean("auto_enable_detection"));
+        assertEquals(2, c.getJSONArray("auto_enable_classes").length());
+        assertEquals("person", c.getJSONArray("auto_enable_classes").getString(0));
+        assertEquals("traffic light", c.getJSONArray("auto_enable_classes").getString(1));
+        assertEquals(4, c.getJSONArray("class_names").length());
+
+        // a list mode with no labels is every class
+        c = perceive(PERCEIVE_TEMPLATE, list, "");
+        assertTrue(c.getBoolean("auto_enable_detection"));
+        assertEquals(0, c.getJSONArray("auto_enable_classes").length());
+    }
+
+    @Test
+    public void perceiveDefaultReplacesAnExistingClassesKey() throws Exception {
+        final String withKey = PERCEIVE_TEMPLATE.replace("\"auto_enable_detection\": true,",
+                "\"auto_enable_detection\": true,\n    \"auto_enable_classes\": [\"car\"],");
+        final JSONObject c = perceive(withKey,
+                ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_LIST, "bicycle");
+        assertEquals(1, c.getJSONArray("auto_enable_classes").length());
+        assertEquals("bicycle", c.getJSONArray("auto_enable_classes").getString(0));
+    }
+
+    @Test
+    public void classNamesReadsTheTemplateLabelsInOrder() {
+        final java.util.List<String> names = DeConfigGenerator.classNames(PERCEIVE_TEMPLATE);
+        assertEquals(java.util.Arrays.asList("person", "bicycle", "car", "traffic light"), names);
+        assertTrue(DeConfigGenerator.classNames("{}").isEmpty());
+    }
+
     @Test
     public void trackerConfigReplacesANegativeTemplateValue() throws Exception {
         final String auto = TRACKER_TEMPLATE.replace("\"tracker_algorithm_index\": 2",

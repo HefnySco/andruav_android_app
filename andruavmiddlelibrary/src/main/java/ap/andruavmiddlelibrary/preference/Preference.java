@@ -46,6 +46,29 @@ public class Preference {
         return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "tracker_algorithm_index", 2);
     }
 
+    /** AN-0264: what de_perceive detects at start when the web gives no
+     *  class list - 0 = off, 1 = every class (default), 2 = the list. */
+    public static final int PERCEIVE_DEFAULT_OFF = 0;
+    public static final int PERCEIVE_DEFAULT_ALL = 1;
+    public static final int PERCEIVE_DEFAULT_LIST = 2;
+
+    public static int getPerceiveDefaultMode(final android.content.ContextWrapper contextWrapper) {
+        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "perceive_default_mode", PERCEIVE_DEFAULT_ALL);
+    }
+
+    public static void setPerceiveDefaultMode(final android.content.ContextWrapper contextWrapper, final int mode) {
+        SharedPreferenceHelper.writeSavedPreference(PREFS_COUNT, contextWrapper, "perceive_default_mode", mode);
+    }
+
+    /** AN-0264: the default class labels, comma separated (labels have no comma). */
+    public static String getPerceiveDefaultClasses(final android.content.ContextWrapper contextWrapper) {
+        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "perceive_default_classes", "");
+    }
+
+    public static void setPerceiveDefaultClasses(final android.content.ContextWrapper contextWrapper, final String classes) {
+        SharedPreferenceHelper.writeSavedPreference(PREFS_COUNT, contextWrapper, "perceive_default_classes", classes);
+    }
+
     public static void setTrackerAlgorithm(final android.content.ContextWrapper contextWrapper, final int index) {
         SharedPreferenceHelper.writeSavedPreference(PREFS_COUNT, contextWrapper, "tracker_algorithm_index", index);
     }

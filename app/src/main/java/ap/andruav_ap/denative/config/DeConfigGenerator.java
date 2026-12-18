@@ -87,6 +87,72 @@ public final class DeConfigGenerator {
     }
 
     /**
+     * AN-0264: de_perceive config text with the Demo tab DEFAULT seeded -
+     * what de_perceive detects at start when the web gives no class list.
+     * OFF: auto_enable_detection false. ALL: true, auto_enable_classes [].
+     * LIST: true, auto_enable_classes = the labels (an empty list = ALL).
+     * de_perceive skips a label its model does not know (GL-0494).
+     */
+    static String perceiveConfigText(final String templateJson, final String socketPath,
+                                      final int defaultMode, final String defaultClasses) {
+        final String json = perceiveConfigText(templateJson, socketPath);
+        final boolean detect = defaultMode != Preference.PERCEIVE_DEFAULT_OFF;
+        final StringBuilder classes = new StringBuilder("[");
+        if (defaultMode == Preference.PERCEIVE_DEFAULT_LIST) {
+            for (final String label : splitClasses(defaultClasses)) {
+                if (classes.length() > 1) classes.append(", ");
+                classes.append(JSONObject.quote(label));
+            }
+        }
+        classes.append(']');
+        final String classesJson = java.util.regex.Matcher.quoteReplacement(classes.toString());
+        if (json.matches("(?s).*\"auto_enable_classes\"\\s*:\\s*\\[.*")) {
+            return json
+                    .replaceAll("(\"auto_enable_detection\"\\s*:\\s*)(?:true|false)", "$1" + detect)
+                    .replaceAll("(\"auto_enable_classes\"\\s*:\\s*)\\[[^\\]]*\\]", "$1" + classesJson);
+        }
+        // the template has no auto_enable_classes key - put it after the
+        // auto_enable_detection value (the template's comma follows it)
+        return json.replaceAll("(\"auto_enable_detection\"\\s*:\\s*)(?:true|false)",
+                "$1" + detect + ",\n    \"auto_enable_classes\": " + classesJson);
+    }
+
+    /** AN-0264: the comma-separated default labels as a list, trimmed,
+     *  without empty entries. */
+    public static List<String> splitClasses(final String csv) {
+        final List<String> out = new ArrayList<>();
+        if (csv == null) return out;
+        for (final String part : csv.split(",")) {
+            final String label = part.trim();
+            if (!label.isEmpty() && !out.contains(label)) out.add(label);
+        }
+        return out;
+    }
+
+    /** AN-0264: the "class_names" labels of a module template, in order. */
+    static List<String> classNames(final String templateJson) {
+        final List<String> out = new ArrayList<>();
+        final java.util.regex.Matcher block = java.util.regex.Pattern
+                .compile("\"class_names\"\\s*:\\s*\\[([^\\]]*)\\]").matcher(templateJson);
+        if (!block.find()) return out;
+        final java.util.regex.Matcher label = java.util.regex.Pattern
+                .compile("\"([^\"]*)\"").matcher(block.group(1));
+        while (label.find()) out.add(label.group(1));
+        return out;
+    }
+
+    /** AN-0264: the class labels the phone de_perceive knows (its asset
+     *  template), for the Demo tab list. Empty when the asset is unreadable. */
+    public static List<String> perceiveClassNames(final Context context) {
+        try {
+            return classNames(asset(context, PERCEIVE));
+        } catch (IOException e) {
+            Log.w(TAG, "cannot read the de_perceive class names", e);
+            return new ArrayList<>();
+        }
+    }
+
+    /**
      * AN-0207: the de_precland config text - same seeding as de_perceive:
      * the stock template carries an empty frame_bus_socket and the
      * producer path is only known on the phone.
@@ -433,7 +499,9 @@ public final class DeConfigGenerator {
             final boolean perceive = writePrivate(
                     new File(moduleDir(context, PERCEIVE), PERCEIVE + ".config.module.json"),
                     effectiveConfigText(overrideConfigFile(overrideRoot, PERCEIVE),
-                            perceiveConfigText(asset(context, PERCEIVE), busSocketPath)));
+                            perceiveConfigText(asset(context, PERCEIVE), busSocketPath,
+                                    Preference.getPerceiveDefaultMode(null),
+                                    Preference.getPerceiveDefaultClasses(null))));
             // de_precland (AN-0207): same frame-bus socket seeding.
             final boolean precland = writePrivate(
                     new File(moduleDir(context, PRECLAND), PRECLAND + ".config.module.json"),

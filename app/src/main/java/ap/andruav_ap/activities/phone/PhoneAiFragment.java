@@ -27,6 +27,7 @@ import ap.andruav_ap.R;
 import ap.andruav_ap.activities.AppThemes;
 import ap.andruav_ap.activities.ThemeColors;
 import ap.andruav_ap.denative.NativeUnitController;
+import ap.andruav_ap.denative.config.DeConfigGenerator;
 
 /***
  * AN-0226 (TASK-191): AI tab of the PHONE screen - one card per frame-bus
@@ -120,6 +121,10 @@ public class PhoneAiFragment extends Fragment {
 
         card.addView(switchRow("ENABLE", "the module may run at all", "enable", module));
         card.addView(switchRow("AUTO-START", "starts with the native stack", "autostart", module));
+        if (module == DeUnitSupervisor.Module.DE_PERCEIVE) {
+            // AN-0264: what de_perceive detects at start without a web list
+            card.addView(perceiveDefaultRow());
+        }
         if (module == DeUnitSupervisor.Module.DE_TRACKER) {
             // AN-0262: the video zooms on the locked target (AN-0205)
             card.addView(switchRow("LOCK ZOOM", "the video zooms on the locked target",
@@ -188,6 +193,111 @@ public class PhoneAiFragment extends Fragment {
     }
 
     private View algorithmRow() {
+        return comboRow("ALGORITHM", "KCF fast · CSRT accurate · Auto by RAM - restarts the tracker",
+                "algorithm", ALGORITHM_NAMES,
+                algorithmPosition(ap.andruavmiddlelibrary.preference.Preference.getTrackerAlgorithm(null)),
+                position -> {
+                    final int index = ALGORITHM_INDEXES[position];
+                    if (index == ap.andruavmiddlelibrary.preference.Preference
+                            .getTrackerAlgorithm(null)) {
+                        return;
+                    }
+                    // DeConfigSync sees the write, regenerates the de_tracker
+                    // config and restarts de_tracker on the new algorithm.
+                    ap.andruavmiddlelibrary.preference.Preference.setTrackerAlgorithm(null, index);
+                });
+    }
+
+    /** AN-0264: what de_perceive detects at start when the web gives no
+     *  class list. The combo position is the Preference mode. */
+    private static final String[] PERCEIVE_DEFAULT_NAMES = {"Off", "All", "List"};
+
+    private View perceiveDefaultRow() {
+        final View row = comboRow("DEFAULT", perceiveDefaultHint(), "perceive_default",
+                PERCEIVE_DEFAULT_NAMES,
+                ap.andruavmiddlelibrary.preference.Preference.getPerceiveDefaultMode(null),
+                position -> {
+                    if (position == ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_LIST) {
+                        showPerceiveClassDialog();
+                        return;
+                    }
+                    if (position == ap.andruavmiddlelibrary.preference.Preference
+                            .getPerceiveDefaultMode(null)) {
+                        return;
+                    }
+                    // DeConfigSync regenerates the de_perceive config and
+                    // restarts de_perceive on the new default.
+                    ap.andruavmiddlelibrary.preference.Preference.setPerceiveDefaultMode(null, position);
+                    renderStates();
+                });
+        // a tap on the hint edits the list again
+        final View hint = row.findViewWithTag("perceive_default_hint");
+        if (hint != null) {
+            hint.setOnClickListener(v -> {
+                if (ap.andruavmiddlelibrary.preference.Preference.getPerceiveDefaultMode(null)
+                        == ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_LIST) {
+                    showPerceiveClassDialog();
+                }
+            });
+        }
+        return row;
+    }
+
+    private static String perceiveDefaultHint() {
+        switch (ap.andruavmiddlelibrary.preference.Preference.getPerceiveDefaultMode(null)) {
+            case ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_OFF:
+                return "at start: no detection until the web selects classes";
+            case ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_LIST: {
+                final java.util.List<String> list = DeConfigGenerator.splitClasses(
+                        ap.andruavmiddlelibrary.preference.Preference.getPerceiveDefaultClasses(null));
+                return list.isEmpty() ? "at start: every class (the list is empty)"
+                        : "at start: " + android.text.TextUtils.join(", ", list) + " · tap to edit";
+            }
+            default:
+                return "at start: every class until the web selects classes";
+        }
+    }
+
+    /** AN-0264: multi-choice list of the de_perceive class names. OK saves
+     *  the list and the LIST mode; Cancel keeps the saved state. */
+    private void showPerceiveClassDialog() {
+        final java.util.List<String> names = DeConfigGenerator.perceiveClassNames(requireContext());
+        if (names.isEmpty()) {
+            renderStates();
+            return;
+        }
+        final java.util.List<String> saved = DeConfigGenerator.splitClasses(
+                ap.andruavmiddlelibrary.preference.Preference.getPerceiveDefaultClasses(null));
+        final String[] items = names.toArray(new String[0]);
+        final boolean[] checked = new boolean[items.length];
+        for (int i = 0; i < items.length; i++) {
+            checked[i] = saved.contains(items[i]);
+        }
+        new android.app.AlertDialog.Builder(requireContext())
+                .setTitle("Default classes")
+                .setMultiChoiceItems(items, checked, (d, which, isChecked) -> checked[which] = isChecked)
+                .setPositiveButton("OK", (d, w) -> {
+                    final StringBuilder csv = new StringBuilder();
+                    for (int i = 0; i < items.length; i++) {
+                        if (!checked[i]) continue;
+                        if (csv.length() > 0) csv.append(',');
+                        csv.append(items[i]);
+                    }
+                    ap.andruavmiddlelibrary.preference.Preference.setPerceiveDefaultClasses(null, csv.toString());
+                    ap.andruavmiddlelibrary.preference.Preference.setPerceiveDefaultMode(null,
+                            ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_LIST);
+                    renderStates();
+                })
+                .setNegativeButton("Cancel", (d, w) -> renderStates())
+                .setOnCancelListener(d -> renderStates())
+                .show();
+    }
+
+    /** A title + hint row with a combo on the right; onPick gets the
+     *  position the user selects (not the initial one). */
+    private View comboRow(final String title, final String hint, final String tag,
+                          final String[] names, final int position,
+                          final java.util.function.IntConsumer onPick) {
         final LinearLayout row = new LinearLayout(requireContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -201,14 +311,15 @@ public class PhoneAiFragment extends Fragment {
         texts.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         final TextView txtTitle = new TextView(requireContext());
-        txtTitle.setText("ALGORITHM");
+        txtTitle.setText(title);
         txtTitle.setTextColor(ThemeColors.get(requireContext(), R.attr.deTextDim));
         txtTitle.setTextSize(11);
         txtTitle.setTypeface(null, android.graphics.Typeface.BOLD);
         txtTitle.setLetterSpacing(0.09f);
         texts.addView(txtTitle);
         final TextView txtHint = new TextView(requireContext());
-        txtHint.setText("KCF fast · CSRT accurate · Auto by RAM - restarts the tracker");
+        txtHint.setTag(tag + "_hint");
+        txtHint.setText(hint);
         txtHint.setTextColor(ThemeColors.get(requireContext(), R.attr.deTextDimDarker));
         txtHint.setTextSize(11);
         texts.addView(txtHint);
@@ -216,12 +327,12 @@ public class PhoneAiFragment extends Fragment {
 
         final int textColor = ThemeColors.get(requireContext(), R.attr.deTextPrimary);
         final ArrayAdapter<String> adapter = new ArrayAdapter<String>(requireContext(),
-                android.R.layout.simple_spinner_item, ALGORITHM_NAMES) {
+                android.R.layout.simple_spinner_item, names) {
             @NonNull
             @Override
-            public View getView(final int position, @Nullable final View convertView,
+            public View getView(final int pos, @Nullable final View convertView,
                                 @NonNull final ViewGroup parent) {
-                final View v = super.getView(position, convertView, parent);
+                final View v = super.getView(pos, convertView, parent);
                 if (v instanceof TextView) {
                     ((TextView) v).setTextColor(textColor);
                     ((TextView) v).setTextSize(12);
@@ -232,22 +343,14 @@ public class PhoneAiFragment extends Fragment {
         };
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         final Spinner combo = new Spinner(requireContext());
-        combo.setTag("algorithm");
+        combo.setTag(tag);
         combo.setAdapter(adapter);
-        combo.setSelection(algorithmPosition(
-                ap.andruavmiddlelibrary.preference.Preference.getTrackerAlgorithm(null)), false);
+        combo.setSelection(Math.max(0, Math.min(position, names.length - 1)), false);
         combo.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(final AdapterView<?> parent, final View view,
-                                       final int position, final long id) {
-                final int index = ALGORITHM_INDEXES[position];
-                if (index == ap.andruavmiddlelibrary.preference.Preference
-                        .getTrackerAlgorithm(null)) {
-                    return;
-                }
-                // DeConfigSync sees the write, regenerates the de_tracker
-                // config and restarts de_tracker on the new algorithm.
-                ap.andruavmiddlelibrary.preference.Preference.setTrackerAlgorithm(null, index);
+                                       final int pos, final long id) {
+                onPick.accept(pos);
             }
 
             @Override
@@ -345,6 +448,18 @@ public class PhoneAiFragment extends Fragment {
         final TextView lockzoom = card.findViewWithTag("lockzoom");
         if (lockzoom != null) {
             applyToggle(lockzoom, ap.andruavmiddlelibrary.preference.Preference.isLockZoomEnabled(null));
+        }
+        final Spinner perceiveDefault = card.findViewWithTag("perceive_default");
+        if (perceiveDefault != null) {
+            final int mode = ap.andruavmiddlelibrary.preference.Preference.getPerceiveDefaultMode(null);
+            if (perceiveDefault.getSelectedItemPosition() != mode
+                    && mode >= 0 && mode < PERCEIVE_DEFAULT_NAMES.length) {
+                perceiveDefault.setSelection(mode, false);
+            }
+            final TextView hint = card.findViewWithTag("perceive_default_hint");
+            if (hint != null) {
+                hint.setText(perceiveDefaultHint());
+            }
         }
         final Spinner algorithm = card.findViewWithTag("algorithm");
         if (algorithm != null) {
