@@ -95,6 +95,13 @@ public final class DeConfigGenerator {
      */
     static String perceiveConfigText(final String templateJson, final String socketPath,
                                       final int defaultMode, final String defaultClasses) {
+        return perceiveConfigText(templateJson, socketPath, defaultMode, defaultClasses,
+                Preference.PERCEIVE_THERMAL_PAUSE_CRITICAL);
+    }
+
+    static String perceiveConfigText(final String templateJson, final String socketPath,
+                                      final int defaultMode, final String defaultClasses,
+                                      final int thermalPauseFrom) {
         final String json = perceiveConfigText(templateJson, socketPath);
         final boolean detect = defaultMode != Preference.PERCEIVE_DEFAULT_OFF;
         final StringBuilder classes = new StringBuilder("[");
@@ -106,15 +113,55 @@ public final class DeConfigGenerator {
         }
         classes.append(']');
         final String classesJson = java.util.regex.Matcher.quoteReplacement(classes.toString());
+        final String seeded;
         if (json.matches("(?s).*\"auto_enable_classes\"\\s*:\\s*\\[.*")) {
-            return json
+            seeded = json
                     .replaceAll("(\"auto_enable_detection\"\\s*:\\s*)(?:true|false)", "$1" + detect)
                     .replaceAll("(\"auto_enable_classes\"\\s*:\\s*)\\[[^\\]]*\\]", "$1" + classesJson);
+        } else {
+            // the template has no auto_enable_classes key - put it after the
+            // auto_enable_detection value (the template's comma follows it)
+            seeded = json.replaceAll("(\"auto_enable_detection\"\\s*:\\s*)(?:true|false)",
+                    "$1" + detect + ",\n    \"auto_enable_classes\": " + classesJson);
         }
-        // the template has no auto_enable_classes key - put it after the
-        // auto_enable_detection value (the template's comma follows it)
-        return json.replaceAll("(\"auto_enable_detection\"\\s*:\\s*)(?:true|false)",
-                "$1" + detect + ",\n    \"auto_enable_classes\": " + classesJson);
+        return seedThermalPauseFrom(seeded, thermalPauseFrom);
+    }
+
+    private static String seedThermalPauseFrom(final String json, final int thermalPauseFrom) {
+        final int pauseFrom = Math.max(Preference.PERCEIVE_THERMAL_PAUSE_CRITICAL,
+                Math.min(Preference.PERCEIVE_THERMAL_PAUSE_NEVER, thermalPauseFrom));
+        final java.util.regex.Matcher thermal = java.util.regex.Pattern
+                .compile("(\"thermal\"\\s*:\\s*\\{)([^{}]*)(\\})").matcher(json);
+        if (thermal.find()) {
+            final String body = thermal.group(2);
+            final String seededBody;
+            if (body.matches("(?s).*\"pause_from\"\\s*:\\s*-?\\d+.*")) {
+                seededBody = body.replaceAll("(\"pause_from\"\\s*:\\s*)-?\\d+", "$1" + pauseFrom);
+            } else {
+                int end = body.length();
+                while (end > 0 && Character.isWhitespace(body.charAt(end - 1))) end--;
+                final String tail = body.substring(end);
+                String head = body.substring(0, end);
+                if (head.trim().isEmpty()) {
+                    head = "\n        \"pause_from\": " + pauseFrom;
+                } else {
+                    if (!head.trim().endsWith(",")) head += ",";
+                    head += "\n        \"pause_from\": " + pauseFrom;
+                }
+                seededBody = head + tail;
+            }
+            return json.substring(0, thermal.start(2)) + seededBody + json.substring(thermal.end(2));
+        }
+        final int lastBrace = json.lastIndexOf('}');
+        if (lastBrace < 0) {
+            return json;
+        }
+        final String before = json.substring(0, lastBrace);
+        final int firstBrace = before.indexOf('{');
+        final boolean emptyObject = firstBrace >= 0 && before.substring(firstBrace + 1).trim().isEmpty();
+        return before + (emptyObject ? "" : ",")
+                + "\n    \"thermal\": {\n        \"pause_from\": " + pauseFrom + "\n    }\n"
+                + json.substring(lastBrace);
     }
 
     /** AN-0264: the comma-separated default labels as a list, trimmed,
@@ -501,7 +548,8 @@ public final class DeConfigGenerator {
                     effectiveConfigText(overrideConfigFile(overrideRoot, PERCEIVE),
                             perceiveConfigText(asset(context, PERCEIVE), busSocketPath,
                                     Preference.getPerceiveDefaultMode(null),
-                                    Preference.getPerceiveDefaultClasses(null))));
+                                    Preference.getPerceiveDefaultClasses(null),
+                                    Preference.getPerceiveThermalPauseFrom(null))));
             // de_precland (AN-0207): same frame-bus socket seeding.
             final boolean precland = writePrivate(
                     new File(moduleDir(context, PRECLAND), PRECLAND + ".config.module.json"),

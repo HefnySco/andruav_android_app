@@ -124,6 +124,7 @@ public class PhoneAiFragment extends Fragment {
         if (module == DeUnitSupervisor.Module.DE_PERCEIVE) {
             // AN-0264: what de_perceive detects at start without a web list
             card.addView(perceiveDefaultRow());
+            card.addView(heatPauseRow());
         }
         if (module == DeUnitSupervisor.Module.DE_TRACKER) {
             // AN-0262: the video zooms on the locked target (AN-0205)
@@ -205,6 +206,36 @@ public class PhoneAiFragment extends Fragment {
                     // DeConfigSync sees the write, regenerates the de_tracker
                     // config and restarts de_tracker on the new algorithm.
                     ap.andruavmiddlelibrary.preference.Preference.setTrackerAlgorithm(null, index);
+                });
+    }
+
+    private static final String[] HEAT_PAUSE_NAMES = {"Critical", "Emergency", "Never"};
+    private static final int[] HEAT_PAUSE_VALUES = {
+            ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_THERMAL_PAUSE_CRITICAL,
+            ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_THERMAL_PAUSE_EMERGENCY,
+            ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_THERMAL_PAUSE_NEVER};
+
+    private static int heatPausePosition(final int value) {
+        for (int i = 0; i < HEAT_PAUSE_VALUES.length; i++) {
+            if (HEAT_PAUSE_VALUES[i] == value) return i;
+        }
+        return 0;
+    }
+
+    private View heatPauseRow() {
+        return comboRow("HEAT PAUSE", "when detection stops for heat - a change restarts the AI",
+                "heat_pause", HEAT_PAUSE_NAMES,
+                heatPausePosition(ap.andruavmiddlelibrary.preference.Preference
+                        .getPerceiveThermalPauseFrom(null)),
+                position -> {
+                    final int value = HEAT_PAUSE_VALUES[position];
+                    if (value == ap.andruavmiddlelibrary.preference.Preference
+                            .getPerceiveThermalPauseFrom(null)) {
+                        return;
+                    }
+                    ap.andruavmiddlelibrary.preference.Preference
+                            .setPerceiveThermalPauseFrom(null, value);
+                    renderStates();
                 });
     }
 
@@ -459,6 +490,14 @@ public class PhoneAiFragment extends Fragment {
             final TextView hint = card.findViewWithTag("perceive_default_hint");
             if (hint != null) {
                 hint.setText(perceiveDefaultHint());
+            }
+        }
+        final Spinner heatPause = card.findViewWithTag("heat_pause");
+        if (heatPause != null) {
+            final int position = heatPausePosition(
+                    ap.andruavmiddlelibrary.preference.Preference.getPerceiveThermalPauseFrom(null));
+            if (heatPause.getSelectedItemPosition() != position) {
+                heatPause.setSelection(position, false);
             }
         }
         final Spinner algorithm = card.findViewWithTag("algorithm");

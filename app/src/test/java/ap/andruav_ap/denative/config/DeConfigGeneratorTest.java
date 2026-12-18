@@ -221,6 +221,53 @@ public class DeConfigGeneratorTest {
         assertEquals("bicycle", c.getJSONArray("auto_enable_classes").getString(0));
     }
 
+    private static final String PERCEIVE_THERMAL_TEMPLATE =
+            "{\"frame_bus_socket\": \"\",\n"
+            + "    \"auto_enable_detection\": true,\n"
+            + "    \"thermal\": {\n"
+            + "        \"enabled\": true,\n"
+            + "        \"poll_ms\": 5000,\n"
+            + "        \"cooldown_samples\": 3\n"
+            + "    },\n"
+            + "    \"class_names\" : [\"person\"]\n"
+            + "}";
+
+    @Test
+    public void perceiveThermalPauseFromDefaultsToCriticalAndKeepsThermalKeys() throws Exception {
+        final JSONObject config = new JSONObject(DeConfigGenerator.perceiveConfigText(
+                PERCEIVE_THERMAL_TEMPLATE, "/data/bus.sock",
+                ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_ALL, ""));
+        final JSONObject thermal = config.getJSONObject("thermal");
+        assertEquals(4, thermal.getInt("pause_from"));
+        assertTrue(thermal.getBoolean("enabled"));
+        assertEquals(5000, thermal.getInt("poll_ms"));
+        assertEquals(3, thermal.getInt("cooldown_samples"));
+    }
+
+    @Test
+    public void perceiveThermalPauseFromSeedsEmergencyAndNever() throws Exception {
+        final int all = ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_ALL;
+        for (final int pauseFrom : new int[]{5, 7}) {
+            final JSONObject config = new JSONObject(DeConfigGenerator.perceiveConfigText(
+                    PERCEIVE_THERMAL_TEMPLATE, "/data/bus.sock", all, "", pauseFrom));
+            assertEquals(pauseFrom, config.getJSONObject("thermal").getInt("pause_from"));
+            assertEquals(5000, config.getJSONObject("thermal").getInt("poll_ms"));
+        }
+    }
+
+    @Test
+    public void perceiveThermalPauseFromReplacesAnExistingValue() throws Exception {
+        final String withPause = PERCEIVE_THERMAL_TEMPLATE.replace(
+                "\"cooldown_samples\": 3", "\"cooldown_samples\": 3,\n        \"pause_from\": 4");
+        final JSONObject config = new JSONObject(DeConfigGenerator.perceiveConfigText(
+                withPause, "/data/bus.sock",
+                ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_ALL, "", 7));
+        final JSONObject thermal = config.getJSONObject("thermal");
+        assertEquals(7, thermal.getInt("pause_from"));
+        assertTrue(thermal.getBoolean("enabled"));
+        assertEquals(3, thermal.getInt("cooldown_samples"));
+    }
+
     @Test
     public void classNamesReadsTheTemplateLabelsInOrder() {
         final java.util.List<String> names = DeConfigGenerator.classNames(PERCEIVE_TEMPLATE);

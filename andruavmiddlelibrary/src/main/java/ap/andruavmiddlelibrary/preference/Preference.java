@@ -69,6 +69,19 @@ public class Preference {
         SharedPreferenceHelper.writeSavedPreference(PREFS_COUNT, contextWrapper, "perceive_default_classes", classes);
     }
 
+    public static final int PERCEIVE_THERMAL_PAUSE_CRITICAL = 4;
+    public static final int PERCEIVE_THERMAL_PAUSE_EMERGENCY = 5;
+    public static final int PERCEIVE_THERMAL_PAUSE_NEVER = 7;
+
+    public static int getPerceiveThermalPauseFrom(final android.content.ContextWrapper contextWrapper) {
+        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper,
+                "perceive_thermal_pause_from", PERCEIVE_THERMAL_PAUSE_CRITICAL);
+    }
+
+    public static void setPerceiveThermalPauseFrom(final android.content.ContextWrapper contextWrapper, final int status) {
+        SharedPreferenceHelper.writeSavedPreference(PREFS_COUNT, contextWrapper, "perceive_thermal_pause_from", status);
+    }
+
     public static void setTrackerAlgorithm(final android.content.ContextWrapper contextWrapper, final int index) {
         SharedPreferenceHelper.writeSavedPreference(PREFS_COUNT, contextWrapper, "tracker_algorithm_index", index);
     }
