@@ -44,8 +44,9 @@
         "frame_to_skip_between_track_process": 1, //optional default: 5
         // de_camera overlay refresh: every Nth processed frame
         "overlay_frames_between_updates": 5, //optional default: 5
-        // no de_camera module exists on the phone - overlay drawing stays off
-        "de_camera_draw": false //optional default: false
+        // the phone camera module burns the overlay shapes into the stream
+        // (DE-0277), so the detection boxes are drawn there
+        "de_camera_draw": true //optional default: false
     },
 
     // Thermal governor (AN-0202): reads AThermal (NDK, API 30+); the app
