@@ -104,6 +104,25 @@ public final class DeConfigGenerator {
         return seedFrameBusSocket(templateJson, socketPath);
     }
 
+    /** AN-0263: the de_tracker algorithms the Demo tab offers - the ones
+     *  de_tracker builds on the phone (-1 Auto, 1 MIL, 2 KCF, 7 CSRT). */
+    static boolean isTrackerAlgorithmAllowed(final int index) {
+        return index == -1 || index == 1 || index == 2 || index == 7;
+    }
+
+    /** AN-0263: de_tracker config text with the selected algorithm seeded
+     *  into "tracker_algorithm_index". A value de_tracker cannot build on
+     *  the phone keeps the template value. */
+    static String trackerConfigText(final String templateJson, final String socketPath,
+                                    final int algorithmIndex) {
+        final String json = trackerConfigText(templateJson, socketPath);
+        if (!isTrackerAlgorithmAllowed(algorithmIndex)) {
+            return json;
+        }
+        return json.replaceAll("(\"tracker_algorithm_index\"\\s*:\\s*)-?\\d+",
+                "$1" + algorithmIndex);
+    }
+
     /** Seeds the top-level "frame_bus_socket" key in a module template. */
     private static String seedFrameBusSocket(final String templateJson, final String socketPath) {
         final String safePath = (socketPath == null) ? ""
@@ -420,17 +439,20 @@ public final class DeConfigGenerator {
                     new File(moduleDir(context, PRECLAND), PRECLAND + ".config.module.json"),
                     effectiveConfigText(overrideConfigFile(overrideRoot, PRECLAND),
                             preclandConfigText(asset(context, PRECLAND), busSocketPath)));
-            // de_tracker (AN-0204): same frame-bus socket seeding.
+            // de_tracker (AN-0204): same frame-bus socket seeding, plus the
+            // algorithm the Demo tab selects (AN-0263).
+            final int trackerAlgorithm = Preference.getTrackerAlgorithm(null);
             final boolean tracker = writePrivate(
                     new File(moduleDir(context, TRACKER), TRACKER + ".config.module.json"),
                     effectiveConfigText(overrideConfigFile(overrideRoot, TRACKER),
-                            trackerConfigText(asset(context, TRACKER), busSocketPath)));
+                            trackerConfigText(asset(context, TRACKER), busSocketPath,
+                                    trackerAlgorithm)));
             Log.i(TAG, "regenerate: comm=" + comm + "(args=" + commArgs + ")"
                     + " mav=" + mav + "(file=" + mavConfigWritten
                     + " args=" + mavArgs + " ntripOnly=" + ntripOnly + ")"
                     + " perceive=" + perceive
                     + " precland=" + precland
-                    + " tracker=" + tracker);
+                    + " tracker=" + tracker + "(algorithm=" + trackerAlgorithm + ")");
             if (comm) {
                 changed.add(COMM);
             }

@@ -40,6 +40,16 @@ public class Preference {
         SharedPreferenceHelper.writeSavedPreference(PREFS_COUNT, contextWrapper, "lock_zoom_enabled", bEnabled);
     }
 
+    /** AN-0263: the de_tracker algorithm index (de_tracker ENUM_TRACKER_TYPE,
+     *  -1 = Auto); default 2 = KCF, the phone default (DISC-05 D6). */
+    public static int getTrackerAlgorithm(final android.content.ContextWrapper contextWrapper) {
+        return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "tracker_algorithm_index", 2);
+    }
+
+    public static void setTrackerAlgorithm(final android.content.ContextWrapper contextWrapper, final int index) {
+        SharedPreferenceHelper.writeSavedPreference(PREFS_COUNT, contextWrapper, "tracker_algorithm_index", index);
+    }
+
     public static boolean isAutoStart(final android.content.ContextWrapper contextWrapper) {
         return SharedPreferenceHelper.readSavedPreference(PREFS_COUNT, contextWrapper, "vyqtl51lG0OWxf64b1j37g", false);
     }

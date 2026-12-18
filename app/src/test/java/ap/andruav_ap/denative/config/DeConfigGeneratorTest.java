@@ -139,4 +139,39 @@ public class DeConfigGeneratorTest {
         assertEquals(true, c.getBoolean("ntrip_enable"));
         assertEquals(false, c.getBoolean("ntrip_send_gga"));
     }
+
+    private static final String TRACKER_TEMPLATE =
+            "{\"frame_bus_socket\": \"\", \"tracking\": {\n"
+            + "    \"tracker_algorithm_index\": 2,\n"
+            + "    \"camera_flipped\": false\n"
+            + "}}";
+
+    @Test
+    public void trackerConfigSeedsTheSelectedAlgorithm() throws Exception {
+        for (final int index : new int[]{-1, 1, 2, 7}) {
+            final JSONObject config = new JSONObject(DeConfigGenerator.trackerConfigText(
+                    TRACKER_TEMPLATE, "/data/bus.sock", index));
+            assertEquals(index, config.getJSONObject("tracking").getInt("tracker_algorithm_index"));
+            assertEquals("/data/bus.sock", config.getString("frame_bus_socket"));
+            assertFalse(config.getJSONObject("tracking").getBoolean("camera_flipped"));
+        }
+    }
+
+    @Test
+    public void trackerConfigKeepsTheTemplateForAnAlgorithmThePhoneCannotBuild() throws Exception {
+        for (final int index : new int[]{0, 3, 4, 5, 6, 8, -2}) {
+            final JSONObject config = new JSONObject(DeConfigGenerator.trackerConfigText(
+                    TRACKER_TEMPLATE, "/data/bus.sock", index));
+            assertEquals(2, config.getJSONObject("tracking").getInt("tracker_algorithm_index"));
+        }
+    }
+
+    @Test
+    public void trackerConfigReplacesANegativeTemplateValue() throws Exception {
+        final String auto = TRACKER_TEMPLATE.replace("\"tracker_algorithm_index\": 2",
+                "\"tracker_algorithm_index\": -1");
+        final JSONObject config = new JSONObject(DeConfigGenerator.trackerConfigText(
+                auto, "", 7));
+        assertEquals(7, config.getJSONObject("tracking").getInt("tracker_algorithm_index"));
+    }
 }

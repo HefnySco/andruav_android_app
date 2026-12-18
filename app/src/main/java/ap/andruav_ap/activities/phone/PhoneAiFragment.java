@@ -11,8 +11,11 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -121,6 +124,8 @@ public class PhoneAiFragment extends Fragment {
             // AN-0262: the video zooms on the locked target (AN-0205)
             card.addView(switchRow("LOCK ZOOM", "the video zooms on the locked target",
                     "lockzoom", module));
+            // AN-0263: the de_tracker algorithm - a change restarts de_tracker
+            card.addView(algorithmRow());
         }
 
         renderModuleState(card, module);
@@ -168,6 +173,92 @@ public class PhoneAiFragment extends Fragment {
         row.addView(toggle);
 
         applyToggle(toggle, readSwitch(module, kind));
+        return row;
+    }
+
+    /** AN-0263: the algorithms de_tracker builds on the phone, in combo order. */
+    private static final String[] ALGORITHM_NAMES = {"KCF", "CSRT", "MIL", "Auto"};
+    private static final int[] ALGORITHM_INDEXES = {2, 7, 1, -1};
+
+    private static int algorithmPosition(final int index) {
+        for (int i = 0; i < ALGORITHM_INDEXES.length; i++) {
+            if (ALGORITHM_INDEXES[i] == index) return i;
+        }
+        return 0;
+    }
+
+    private View algorithmRow() {
+        final LinearLayout row = new LinearLayout(requireContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        final LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(10);
+        row.setLayoutParams(rowLp);
+
+        final LinearLayout texts = new LinearLayout(requireContext());
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView txtTitle = new TextView(requireContext());
+        txtTitle.setText("ALGORITHM");
+        txtTitle.setTextColor(ThemeColors.get(requireContext(), R.attr.deTextDim));
+        txtTitle.setTextSize(11);
+        txtTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        txtTitle.setLetterSpacing(0.09f);
+        texts.addView(txtTitle);
+        final TextView txtHint = new TextView(requireContext());
+        txtHint.setText("KCF fast · CSRT accurate · Auto by RAM - restarts the tracker");
+        txtHint.setTextColor(ThemeColors.get(requireContext(), R.attr.deTextDimDarker));
+        txtHint.setTextSize(11);
+        texts.addView(txtHint);
+        row.addView(texts);
+
+        final int textColor = ThemeColors.get(requireContext(), R.attr.deTextPrimary);
+        final ArrayAdapter<String> adapter = new ArrayAdapter<String>(requireContext(),
+                android.R.layout.simple_spinner_item, ALGORITHM_NAMES) {
+            @NonNull
+            @Override
+            public View getView(final int position, @Nullable final View convertView,
+                                @NonNull final ViewGroup parent) {
+                final View v = super.getView(position, convertView, parent);
+                if (v instanceof TextView) {
+                    ((TextView) v).setTextColor(textColor);
+                    ((TextView) v).setTextSize(12);
+                    ((TextView) v).setTypeface(null, android.graphics.Typeface.BOLD);
+                }
+                return v;
+            }
+        };
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        final Spinner combo = new Spinner(requireContext());
+        combo.setTag("algorithm");
+        combo.setAdapter(adapter);
+        combo.setSelection(algorithmPosition(
+                ap.andruavmiddlelibrary.preference.Preference.getTrackerAlgorithm(null)), false);
+        combo.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(final AdapterView<?> parent, final View view,
+                                       final int position, final long id) {
+                final int index = ALGORITHM_INDEXES[position];
+                if (index == ap.andruavmiddlelibrary.preference.Preference
+                        .getTrackerAlgorithm(null)) {
+                    return;
+                }
+                // DeConfigSync sees the write, regenerates the de_tracker
+                // config and restarts de_tracker on the new algorithm.
+                ap.andruavmiddlelibrary.preference.Preference.setTrackerAlgorithm(null, index);
+            }
+
+            @Override
+            public void onNothingSelected(final AdapterView<?> parent) {
+            }
+        });
+        final LinearLayout.LayoutParams comboLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        comboLp.setMarginStart(dp(12));
+        combo.setLayoutParams(comboLp);
+        row.addView(combo);
         return row;
     }
 
@@ -254,6 +345,14 @@ public class PhoneAiFragment extends Fragment {
         final TextView lockzoom = card.findViewWithTag("lockzoom");
         if (lockzoom != null) {
             applyToggle(lockzoom, ap.andruavmiddlelibrary.preference.Preference.isLockZoomEnabled(null));
+        }
+        final Spinner algorithm = card.findViewWithTag("algorithm");
+        if (algorithm != null) {
+            final int position = algorithmPosition(
+                    ap.andruavmiddlelibrary.preference.Preference.getTrackerAlgorithm(null));
+            if (algorithm.getSelectedItemPosition() != position) {
+                algorithm.setSelection(position, false);
+            }
         }
     }
 
