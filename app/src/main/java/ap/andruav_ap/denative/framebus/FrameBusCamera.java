@@ -106,6 +106,8 @@ public final class FrameBusCamera implements FrameBusSink {
         }
         mRunning = true;
         AndruavCameraCapturer.frameBusSink = this;
+        // AN-0265: a stream that is already up adds the bus output
+        AndruavCameraCapturer.onFrameBusSinkChanged();
         startRequestLoop();
 
         if (!config.replayFile.isEmpty()) {
@@ -134,6 +136,8 @@ public final class FrameBusCamera implements FrameBusSink {
         mRunning = false;
         if (AndruavCameraCapturer.frameBusSink == this) {
             AndruavCameraCapturer.frameBusSink = null;
+            // AN-0265: a running stream drops the bus output
+            AndruavCameraCapturer.onFrameBusSinkChanged();
         }
         final Thread requestThread = mRequestThread;
         mRequestThread = null;

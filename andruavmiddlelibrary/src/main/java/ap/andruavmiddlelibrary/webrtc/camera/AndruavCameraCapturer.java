@@ -770,6 +770,41 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
     }
 
     /**
+     * AN-0265: FrameBusCamera calls this after the frame-bus sink starts
+     * or stops. A stream session decides at open whether it carries the
+     * bus output, so a stream that opened before the bus never fed it
+     * (the headless bus capturer yields to the stream) and de_perceive /
+     * de_tracker got no frames until the stream stopped.
+     */
+    public static void onFrameBusSinkChanged() {
+        final AndruavCameraCapturer stream = sActiveProfileTarget;
+        if (stream != null && !stream.busOnly) {
+            stream.runOnCameraThread(stream::applyBusSinkOnCameraThread);
+        }
+    }
+
+    /** AN-0265: reopen a running stream session when the bus-output
+     *  decision changed. The single-YUV path feeds the bus from its own
+     *  copy, so it never needs the reopen. */
+    private void applyBusSinkOnCameraThread() {
+        checkIsOnCameraThread();
+        if (busOnly || !sessionRunning || sessionYuvPath) {
+            return;   // an opening session reads the sink itself
+        }
+        final FrameBusSink sink = frameBusSink;
+        final boolean busWanted = sink != null && sink.isActive()
+                && MemoryPressurePolicy.busStreamAllowed(sMemoryLevel);
+        if (busWanted == busStreamInSession) {
+            return;
+        }
+        Logging.w(TAG, "frame bus " + (busWanted ? "started" : "stopped")
+                + " - the stream session reopens " + (busWanted ? "with" : "without")
+                + " the frame-bus output");
+        stopInternal();
+        openCameraSession(requestedWidth, requestedHeight, requestedFps);
+    }
+
+    /**
      * Level changed while a session may be up: reopen it when the
      * effective capture size or the bus-second-output decision changed.
      * requestedWidth/Height/Fps stay the user's choice - the level only

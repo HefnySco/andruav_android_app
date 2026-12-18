@@ -23,8 +23,8 @@ android {
         targetSdkVersion android_build_target_sdk_version
 
 
-        versionName '15.1.16'
-        versionCode 15010016
+        versionName '15.1.17'
+        versionCode 15010017
         multiDexEnabled true
     }
 
