@@ -90,7 +90,12 @@ public final class OverlayGlComposer {
      */
     public VideoFrame compose(final VideoFrame source,
                               final List<OverlayShapeStore.Shape> shapes) {
-        if (m_gl_failed || !(source.getBuffer() instanceof TextureBufferImpl)) {
+        if (m_gl_failed) {
+            OverlayDiag.log("gl failed", "overlay off after an earlier GL error");
+            return null;
+        }
+        if (!(source.getBuffer() instanceof TextureBufferImpl)) {
+            OverlayDiag.log("not texture", "buffer " + source.getBuffer().getClass().getName());
             return null;
         }
         if (EGL14.eglGetCurrentContext() == EGL14.EGL_NO_CONTEXT) {
@@ -105,6 +110,7 @@ public final class OverlayGlComposer {
             final int height = sourceBuffer.getHeight();
             final Slot slot = freeSlot();
             if (slot == null) {
+                OverlayDiag.log("no free slot", "all " + SLOT_COUNT + " slots held downstream");
                 return null; // downstream holds every slot - skip, don't stall
             }
             slot.frameBuffer.setSize(width, height);

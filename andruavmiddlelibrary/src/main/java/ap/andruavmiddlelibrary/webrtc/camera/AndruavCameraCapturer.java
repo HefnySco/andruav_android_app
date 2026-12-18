@@ -1914,11 +1914,16 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
                 if (overlayComposer == null) {
                     overlayComposer = new OverlayGlComposer();
                 }
-                final VideoFrame overlaid =
-                        overlayComposer.compose(modifiedFrame, OverlayShapeStore.snapshot());
+                final List<OverlayShapeStore.Shape> shapes = OverlayShapeStore.snapshot();
+                final VideoFrame overlaid = overlayComposer.compose(modifiedFrame, shapes);
                 if (overlaid != null) {
                     delivered = overlaid;
+                    OverlayDiag.log("texture composed", shapes.size() + " shapes "
+                            + modifiedFrame.getBuffer().getWidth() + "x"
+                            + modifiedFrame.getBuffer().getHeight());
                 }
+            } else {
+                OverlayDiag.log("store empty", "texture stream frame without shapes");
             }
             capturerObserver.onFrameCaptured(delivered);
             delivered.release();
@@ -1976,6 +1981,10 @@ public class AndruavCameraCapturer implements VideoCapturer, AndruavCameraContro
                     OverlayCanvasRenderer.render(OverlayShapeStore.snapshot(), overlayBitmap);
                     overlayBitmap.getPixels(overlayPixels, 0, width, 0, 0, width, height);
                     Nv21OverlayBlender.blend(overlayPixels, nv21Data, width, height);
+                    OverlayDiag.log("yuv blended", OverlayShapeStore.snapshot().size()
+                            + " shapes " + width + "x" + height);
+                } else {
+                    OverlayDiag.log("store empty", "yuv stream frame without shapes");
                 }
                 final VideoFrame frame = new VideoFrame(
                         new NV21Buffer(nv21Data, width, height, null),

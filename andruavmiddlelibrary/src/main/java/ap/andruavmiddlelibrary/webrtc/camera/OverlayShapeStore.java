@@ -84,7 +84,13 @@ public final class OverlayShapeStore {
     /** Applies one 6539 "ms" payload. Returns true when the store changed. */
     public static synchronized boolean applyMessage(final JSONObject ms) {
         if (ms == null) return false;
-        if (!matchesTarget(ms.optString("t", null))) return false;
+        final String target = ms.optString("t", null);
+        if (!matchesTarget(target)) {
+            OverlayDiag.log("target miss", "t=" + target + " identity=" + sIdentity);
+            return false;
+        }
+        OverlayDiag.log("applied", "a=" + ms.optInt("a", -1) + " t=" + target
+                + " shapes before=" + sShapes.size());
         switch (ms.optInt("a", -1)) {
             case ACTION_SET_SHAPE:
                 return setShapes(ms.opt("s"));
