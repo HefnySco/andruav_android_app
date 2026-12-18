@@ -179,6 +179,30 @@ public class LockZoomControllerTest {
     }
 
     @Test
+    public void smoothEngageZoomsInWithoutAJump() {
+        // AN-0261: a fresh lock starts from the full frame and closes in at
+        // ENGAGE_SLEW (1.5 frame/s) instead of snapping onto the box
+        mLock.setSmoothEngage(true);
+        mLock.tick(0);
+        mLock.onTargetBox(0.15f, 0.40f, 0.10f, 0.13f, 0);
+        final int[] first = mLock.tick(0);
+        assertEquals(W, width(first));
+        final int[] step = mLock.tick(50);
+        assertTrue(width(step) < W);
+        assertTrue(W - width(step) <= 1.5f * 50 / 1000f * W + 2f);
+        // it still lands on the target within about a second
+        long now = 50;
+        for (; now <= 1500; now += 50) {
+            mLock.onTargetBox(0.15f, 0.40f, 0.10f, 0.13f, now);
+            mLock.tick(now);
+        }
+        final int[] settled = mLock.tick(now);
+        assertTrue(width(settled) > 1000 && width(settled) < 1400);
+        final float boxCx = (0.15f + 0.05f) * W;
+        assertTrue(settled[0] <= boxCx && settled[2] >= boxCx);
+    }
+
+    @Test
     public void nonZeroOriginFrameIsRespected() {
         // The active array need not start at (0,0): the crop lands inside it.
         mLock.setFrame(100, 200, W, H, ZOOM_MAX, ASPECT);

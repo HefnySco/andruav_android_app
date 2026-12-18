@@ -34,6 +34,8 @@ public final class LockZoomController {
     private static final float TRACK_SLEW = 0.8f;
     /** Frame fraction per second the crop moves back to the full frame. */
     private static final float RESTORE_SLEW = 2.0f;
+    /** Frame fraction per second a smooth engage zooms in (AN-0261). */
+    private static final float ENGAGE_SLEW = 1.5f;
     /** No box for this long counts as a lost track. Above the ~1 s
      *  frame-bus gap an FPV open/close costs (the camera changes owners
      *  and de_tracker holds its lock through it), so the crop does not
@@ -61,6 +63,10 @@ public final class LockZoomController {
 
     private boolean locked;
     private boolean haveBox;
+    // AN-0261: a fresh lock zooms in from the current crop instead of
+    // jumping; engaging holds until the crop first reaches the box.
+    private boolean smoothEngage;
+    private boolean engaging;
     private long lastTargetMs;
     private float boxX, boxY, boxW, boxH;
     private float cropCx = 0.5f, cropCy = 0.5f, cropW = 1.0f, cropH = 1.0f;
@@ -78,6 +84,11 @@ public final class LockZoomController {
         if (height > 0) frameHeight = height;
         zoomMax = maxZoom > 1.0f ? maxZoom : 1.0f;
         outputAspect = aspect > 0.0f ? aspect : 1.0f;
+    }
+
+    /** True: a fresh lock zooms in at ENGAGE_SLEW instead of snapping to the box. */
+    public void setSmoothEngage(final boolean smooth) {
+        smoothEngage = smooth;
     }
 
     /**
@@ -110,7 +121,11 @@ public final class LockZoomController {
         }
         // A fresh lock jumps to the target; steering is rate-limited from there.
         if (!locked) {
-            snapToDesired();
+            if (smoothEngage) {
+                engaging = true;
+            } else {
+                snapToDesired();
+            }
         }
         locked = true;
         lastTargetMs = nowMs;
@@ -120,6 +135,7 @@ public final class LockZoomController {
     public void onTargetLost() {
         locked = false;
         haveBox = false;
+        engaging = false;
     }
 
     /** True while the applied crop is smaller than the full frame. */
@@ -162,7 +178,7 @@ public final class LockZoomController {
             }
         }
 
-        final float rate = locked ? TRACK_SLEW : RESTORE_SLEW;
+        final float rate = !locked ? RESTORE_SLEW : (engaging ? ENGAGE_SLEW : TRACK_SLEW);
         final float step = rate * dtMs / 1000.0f;
         cropCx = move(cropCx, desiredCx, step);
         cropCy = move(cropCy, desiredCy, step);
@@ -174,6 +190,7 @@ public final class LockZoomController {
             cropCy = desiredCy;
             cropW = desiredW;
             cropH = desiredH;
+            engaging = false;
         }
 
         return new int[] {
