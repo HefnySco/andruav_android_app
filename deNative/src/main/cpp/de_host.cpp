@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -25,6 +26,29 @@ ModuleRequestStopFn g_module_request_stop = nullptr;
 int                 g_pipe_read_fd = -1;
 pthread_t           g_log_thread{};
 std::string         g_log_tag;
+
+pthread_mutex_t     g_run_mutex = PTHREAD_MUTEX_INITIALIZER;
+bool                g_run_active = false;
+uint64_t            g_generation = 0;
+uint64_t            g_stop_generation = 0;
+
+void finishRun(const uint64_t generation)
+{
+    pthread_mutex_lock(&g_run_mutex);
+    if (g_run_active && g_generation == generation) {
+        g_run_active = false;
+        g_generation = 0;
+        g_stop_generation = 0;
+        g_module_request_stop = nullptr;
+    }
+    pthread_mutex_unlock(&g_run_mutex);
+}
+
+struct RunFinishGuard {
+    explicit RunFinishGuard(const uint64_t generation) : generation(generation) {}
+    ~RunFinishGuard() { finishRun(generation); }
+    const uint64_t generation;
+};
 
 void* logReaderMain(void* /* unused */)
 {
@@ -51,14 +75,58 @@ void* logReaderMain(void* /* unused */)
 
 } // namespace
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ap_andruav_denative_DeModuleService_nativeBeginRun(
+        JNIEnv* /* env */, jobject /* thiz */, jlong generation)
+{
+    pthread_mutex_lock(&g_run_mutex);
+    if (g_run_active) {
+        const uint64_t active_generation = g_generation;
+        pthread_mutex_unlock(&g_run_mutex);
+        __android_log_print(ANDROID_LOG_ERROR, "de_host",
+                            "de_host: run generation %llu refused; generation %llu is active",
+                            static_cast<unsigned long long>(generation),
+                            static_cast<unsigned long long>(active_generation));
+        return JNI_FALSE;
+    }
+    g_run_active = true;
+    g_generation = static_cast<uint64_t>(generation);
+    g_stop_generation = 0;
+    g_module_request_stop = nullptr;
+    pthread_mutex_unlock(&g_run_mutex);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ap_andruav_denative_DeModuleService_nativeCancelRun(
+        JNIEnv* /* env */, jobject /* thiz */, jlong generation)
+{
+    finishRun(static_cast<uint64_t>(generation));
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_ap_andruav_denative_DeModuleService_nativeRun(
         JNIEnv* env, jobject /* thiz */,
-        jstring jlib_name, jstring jwork_dir, jobjectArray jargv)
+        jstring jlib_name, jstring jwork_dir, jobjectArray jargv,
+        jlong generation, jboolean stop_at_start)
 {
     const char* lib_name = env->GetStringUTFChars(jlib_name, nullptr);
     const char* work_dir = env->GetStringUTFChars(jwork_dir, nullptr);
     g_log_tag = lib_name;
+
+    pthread_mutex_lock(&g_run_mutex);
+    const bool run_expected =
+            g_run_active && g_generation == static_cast<uint64_t>(generation);
+    pthread_mutex_unlock(&g_run_mutex);
+    if (!run_expected) {
+        __android_log_print(ANDROID_LOG_ERROR, lib_name,
+                            "de_host: nativeRun generation %llu refused - no second module run",
+                            static_cast<unsigned long long>(generation));
+        env->ReleaseStringUTFChars(jlib_name, lib_name);
+        env->ReleaseStringUTFChars(jwork_dir, work_dir);
+        return -2;
+    }
+    RunFinishGuard finish_guard(static_cast<uint64_t>(generation));
 
     if (chdir(work_dir) != 0) {
         __android_log_print(ANDROID_LOG_ERROR, lib_name,
@@ -94,14 +162,29 @@ Java_ap_andruav_denative_DeModuleService_nativeRun(
     }
 
     auto module_main = reinterpret_cast<ModuleMainFn>(dlsym(g_module_handle, "de_module_main"));
-    g_module_request_stop =
+    auto module_request_stop =
             reinterpret_cast<ModuleRequestStopFn>(dlsym(g_module_handle, "de_module_request_stop"));
-    if (!module_main || !g_module_request_stop) {
+    if (!module_main || !module_request_stop) {
         __android_log_print(ANDROID_LOG_ERROR, lib_name,
                             "de_host: missing de_module_ symbols in %s", so_name.c_str());
         env->ReleaseStringUTFChars(jlib_name, lib_name);
         env->ReleaseStringUTFChars(jwork_dir, work_dir);
         return -1;
+    }
+
+    pthread_mutex_lock(&g_run_mutex);
+    g_module_request_stop = module_request_stop;
+    const bool stop_before_start =
+            stop_at_start == JNI_TRUE || g_stop_generation == static_cast<uint64_t>(generation);
+    if (g_stop_generation == static_cast<uint64_t>(generation)) {
+        g_stop_generation = 0;
+    }
+    pthread_mutex_unlock(&g_run_mutex);
+    if (stop_before_start) {
+        __android_log_print(ANDROID_LOG_INFO, lib_name,
+                            "de_host: applying a stop requested before lib%s.so started",
+                            lib_name);
+        module_request_stop();
     }
 
     const jsize argc = env->GetArrayLength(jargv);
@@ -130,7 +213,16 @@ Java_ap_andruav_denative_DeModuleService_nativeRun(
 extern "C" JNIEXPORT void JNICALL
 Java_ap_andruav_denative_DeModuleService_nativeRequestStop(JNIEnv* /* env */, jobject /* thiz */)
 {
-    if (g_module_request_stop) {
-        g_module_request_stop();
+    ModuleRequestStopFn module_request_stop = nullptr;
+    pthread_mutex_lock(&g_run_mutex);
+    if (g_run_active) {
+        module_request_stop = g_module_request_stop;
+        if (!module_request_stop) {
+            g_stop_generation = g_generation;
+        }
+    }
+    pthread_mutex_unlock(&g_run_mutex);
+    if (module_request_stop) {
+        module_request_stop();
     }
 }

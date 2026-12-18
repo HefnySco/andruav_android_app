@@ -56,11 +56,68 @@ public abstract class DeModuleService extends Service {
         System.loadLibrary("de_host");
     }
 
+    static class ModuleRunController {
+        private Thread moduleThread;
+        private long generation;
+        private boolean runReserved;
+        private boolean stopRequested;
+
+        synchronized Thread liveThread() {
+            if (moduleThread != null && !moduleThread.isAlive()) {
+                moduleThread = null;
+            }
+            return moduleThread;
+        }
+
+        synchronized long reserveRun() {
+            generation++;
+            runReserved = true;
+            stopRequested = false;
+            return generation;
+        }
+
+        synchronized void attachThread(final long runGeneration, final Thread thread) {
+            if (runReserved && runGeneration == generation) {
+                moduleThread = thread;
+            }
+        }
+
+        synchronized boolean requestStop() {
+            if (!runReserved) {
+                return false;
+            }
+            stopRequested = true;
+            return true;
+        }
+
+        synchronized boolean stopAtStart(final long runGeneration) {
+            return runReserved && runGeneration == generation && stopRequested;
+        }
+
+        synchronized void cancelReservation(final long runGeneration) {
+            if (runReserved && runGeneration == generation) {
+                runReserved = false;
+                stopRequested = false;
+            }
+        }
+
+        synchronized void finishRun(final long runGeneration, final Thread thread) {
+            if (runGeneration == generation) {
+                runReserved = false;
+                stopRequested = false;
+            }
+            if (moduleThread == thread) {
+                moduleThread = null;
+            }
+        }
+    }
+
+    private static final ModuleRunController RUN_CONTROL = new ModuleRunController();
+
     private final IBinder binder = new Binder();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable killProcessRunnable =
             () -> Process.killProcess(Process.myPid());
-    private Thread moduleThread;
     // Held while the module runs: with the screen off, Doze and Wi-Fi power
     // save otherwise stretch de_comm's server pings and the UDP telemetry
     // until the server drops the unit.
@@ -79,7 +136,12 @@ public abstract class DeModuleService extends Service {
     protected void onModuleStarting(File workDir) {
     }
 
-    private native int nativeRun(String libName, String workDir, String[] argv);
+    private native boolean nativeBeginRun(long generation);
+
+    private native void nativeCancelRun(long generation);
+
+    private native int nativeRun(String libName, String workDir, String[] argv,
+                                 long generation, boolean stopAtStart);
 
     private native void nativeRequestStop();
 
@@ -116,32 +178,33 @@ public abstract class DeModuleService extends Service {
 
     @Override
     public void onDestroy() {
+        RUN_CONTROL.requestStop();
         nativeRequestStop();
         releaseLocks();
         super.onDestroy();
     }
 
     private void startModule(final String[] extraArgs) {
-        if (moduleThread != null && moduleThread.isAlive()) {
+        final Thread previousThread = RUN_CONTROL.liveThread();
+        if (previousThread != null) {
             /* DE-0048: a repeated START must re-initialize the native
              * module - de_override configs only apply at native start,
              * so a live module would keep its stale workdir config.
              * Stop it first (in-process, unlike stopModule's kill). */
             Log.i(TAG, getModuleName() + " restart on repeated START");
+            RUN_CONTROL.requestStop();
             nativeRequestStop();
             try {
-                moduleThread.join(STOP_GRACE_MS);
+                previousThread.join(STOP_GRACE_MS);
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             }
-            if (moduleThread.isAlive()) {
+            if (previousThread.isAlive()) {
                 /* DE-0084: the old nativeRun did not end in time. Never
                  * start a second one next to it (no double init). */
-                Log.e(TAG, getModuleName() + " old thread still alive after "
-                        + STOP_GRACE_MS + " ms - restart refused");
+                Log.e(TAG, getModuleName() + " repeated START refused: previous native run still active in this process");
                 return;
             }
-            moduleThread = null;
             releaseLocks();
         }
         final File workDir = new File(getFilesDir(), getModuleName());
@@ -150,12 +213,32 @@ public abstract class DeModuleService extends Service {
         copyAssetsIfMissing(workDir);
         applyOverrides(workDir);
         onModuleStarting(workDir);
+        final long generation = RUN_CONTROL.reserveRun();
+        if (!nativeBeginRun(generation)) {
+            RUN_CONTROL.cancelReservation(generation);
+            Log.e(TAG, getModuleName() + " START refused: native host already runs a module in this process");
+            return;
+        }
         acquireLocks();
-        moduleThread = new Thread(() -> {
-            int rc = nativeRun(getModuleName(), workDir.getAbsolutePath(), argv(extraArgs));
-            Log.i(TAG, getModuleName() + " nativeRun returned " + rc);
+        final Thread runThread = new Thread(() -> {
+            try {
+                final boolean stopAtStart = RUN_CONTROL.stopAtStart(generation);
+                int rc = nativeRun(getModuleName(), workDir.getAbsolutePath(), argv(extraArgs),
+                        generation, stopAtStart);
+                Log.i(TAG, getModuleName() + " nativeRun returned " + rc);
+            } finally {
+                RUN_CONTROL.finishRun(generation, Thread.currentThread());
+            }
         }, "de_" + getModuleName());
-        moduleThread.start();
+        RUN_CONTROL.attachThread(generation, runThread);
+        try {
+            runThread.start();
+        } catch (RuntimeException e) {
+            RUN_CONTROL.cancelReservation(generation);
+            nativeCancelRun(generation);
+            releaseLocks();
+            throw e;
+        }
     }
 
     private void acquireLocks() {
@@ -211,14 +294,18 @@ public abstract class DeModuleService extends Service {
             stopSelfResult(startId);
             return;
         }
-        final Thread t = moduleThread;
+        final Thread t = RUN_CONTROL.liveThread();
+        RUN_CONTROL.requestStop();
+        nativeRequestStop();
         if (t != null) {
-            nativeRequestStop();
             try {
                 t.join(STOP_GRACE_MS);
             } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
             }
-            moduleThread = null;
+            if (t.isAlive()) {
+                Log.e(TAG, getModuleName() + " stop still waits for the native run; no second run may start");
+            }
             releaseLocks();
         }
         /* AN-0064 still wants the process gone so nothing native
