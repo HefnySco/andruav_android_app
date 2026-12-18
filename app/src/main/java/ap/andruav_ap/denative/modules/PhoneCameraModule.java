@@ -57,6 +57,17 @@ public final class PhoneCameraModule {
 
         /** Camera list in the 1012 "T" entry format. */
         JSONArray list();
+
+        /**
+         * AN-0258: every camera channel key of the phone (back, front,
+         * usb_<n>, cam_<id>). The phone has one stream and the frame bus
+         * carries its pixels, so an overlay for any of these keys belongs
+         * on that stream - also after a camera switch, which the list
+         * entry does not follow.
+         */
+        default java.util.Set<String> channelKeys() {
+            return java.util.Collections.emptySet();
+        }
     }
 
     /** Writes the registration fields onto the module ID message. */
@@ -180,7 +191,9 @@ public final class PhoneCameraModule {
             m_registrar.setCameraList(list);
             // DE-0276: a 6539 target "t" is matched against every name the
             // advertised cameras carry (ids, names, resource keys).
-            OverlayShapeStore.setIdentity(cameraNames(list));
+            final Set<String> identity = cameraNames(list);
+            if (usable) identity.addAll(m_cameras.channelKeys());
+            OverlayShapeStore.setIdentity(identity);
             changed = true;
         }
         return changed;

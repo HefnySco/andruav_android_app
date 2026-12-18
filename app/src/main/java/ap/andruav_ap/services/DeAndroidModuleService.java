@@ -392,6 +392,16 @@ public class DeAndroidModuleService extends Service {
                                 public JSONArray list() {
                                     return UAVOSHelper.getCameraList();
                                 }
+
+                                @Override
+                                public java.util.Set<String> channelKeys() {
+                                    final java.util.Set<String> keys = new java.util.LinkedHashSet<>();
+                                    for (final ap.andruav_ap.denative.providers.camera.CameraBackend.CameraChannel c
+                                            : ap.andruav_ap.services.fpv.CameraController.getInstance().channels()) {
+                                        keys.add(c.key);
+                                    }
+                                    return keys;
+                                }
                             });
                 }
                 // Socket is up: start the location feed + 1 Hz emitter.

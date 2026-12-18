@@ -226,4 +226,48 @@ public class PhoneCameraModuleTest {
             ap.andruavmiddlelibrary.webrtc.camera.OverlayShapeStore.resetForTest();
         }
     }
+
+    @Test
+    public void overlayForAnyPhoneCameraKeyLandsAfterASwitch() throws Exception {
+        ap.andruavmiddlelibrary.webrtc.camera.OverlayShapeStore.resetForTest();
+        try {
+            // AN-0258: the list entry still names front (stream at app start)
+            // while the stream switched to back; de_tracker sends t=back
+            final JSONArray list = new JSONArray().put(entry("front"));
+            final PhoneCameraModule camera = new PhoneCameraModule(new PhoneCameraModule.Cameras() {
+                @Override
+                public boolean usable() {
+                    return true;
+                }
+
+                @Override
+                public JSONArray list() {
+                    return list;
+                }
+
+                @Override
+                public java.util.Set<String> channelKeys() {
+                    return new java.util.LinkedHashSet<>(Arrays.asList("back", "front", "cam_2"));
+                }
+            }, new PhoneCameraModule.Registrar() {
+                @Override
+                public void addFeature(String feature) {
+                }
+
+                @Override
+                public void setCameraList(JSONArray cameras) {
+                }
+            });
+            camera.refresh();
+            // a target that is no phone camera is still dropped
+            camera.onMessage(trackerMsg(6539, new JSONObject().put("a", 0).put("t", "thermal")
+                    .put("s", new JSONObject().put("id", 1).put("type", "rect"))));
+            assertTrue(ap.andruavmiddlelibrary.webrtc.camera.OverlayShapeStore.isEmpty());
+            camera.onMessage(trackerMsg(6539, new JSONObject().put("a", 0).put("t", "back")
+                    .put("s", new JSONObject().put("id", 1).put("type", "rect"))));
+            assertFalse(ap.andruavmiddlelibrary.webrtc.camera.OverlayShapeStore.isEmpty());
+        } finally {
+            ap.andruavmiddlelibrary.webrtc.camera.OverlayShapeStore.resetForTest();
+        }
+    }
 }
