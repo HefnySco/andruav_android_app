@@ -402,6 +402,17 @@ public class MessageDispatcher {
      * Executes commands sent from remote users via [TYPE_AndruavMessage_RemoteExecute]
      * @param andruav_2MR
      */
+    /**
+     * The smart-telemetry level a TELEMETRYCTRL request asks the phone UI to
+     * show: only ADJUST_RATE carries one. Start/resume/pause/end are de_mavlink's.
+     */
+    static int telemetryLevelToStore(final int act, final int lvl) {
+        if (act != Event_TelemetryGCSRequest.ADJUST_RATE) {
+            return Constants.SMART_TELEMETRY_LEVEL_NEGLECT;
+        }
+        return lvl;
+    }
+
     void executeRemoteExecuteCMD(final Andruav_2MR andruav_2MR) {
         try {
 
@@ -421,7 +432,8 @@ public class MessageDispatcher {
 
 
                         case AndruavMessage_UDPProxy_Info.TYPE_AndruavMessage_UdpProxy_Info:
-                            AndruavFacade.sendUdpProxyStatus(andruavUnit);
+                            // de_mavlink answers with the live proxy state; a Java reply
+                            // carried the unused Java proxy (off) and won the race.
                             break;
 
                         case AndruavMessage_CameraList.TYPE_AndruavCMD_CameraList:
@@ -568,88 +580,14 @@ public class MessageDispatcher {
 
                         case AndruavMessage_RemoteExecute.RemoteCommand_TELEMETRYCTRL:
                             if (andruavUnit != null)  {
-                                final int request = andruavResala_remoteExecute.getIntValue("Act");
-                                switch (request)
-                                {
-                                    case Event_TelemetryGCSRequest.REQUEST_END: {
-                                        if (AndruavSettings.mTelemetryRequests.contains(andruavUnit)) {
-                                            AndruavSettings.mTelemetryRequests.remove(andruavUnit);
-                                            AndruavEngine.getEventBus().post(new Event_TelemetryGCSRequest(andruavUnit, Event_TelemetryGCSRequest.REQUEST_END));
-                                        }
-                                    }
-                                    break;
-
-                                    case Event_TelemetryGCSRequest.ADJUST_RATE: {
-                                        final int LVL = andruavResala_remoteExecute.getIntValue("LVL", Constants.SMART_TELEMETRY_LEVEL_NEGLECT);
-                                        if (LVL != Constants.SMART_TELEMETRY_LEVEL_NEGLECT) {
-                                            Preference.setSmartMavlinkTelemetry(null, LVL);
-                                        }
-                                    }
-                                        break;
-                                    case Event_TelemetryGCSRequest.REQUEST_RESUME: {
-                                        if (!AndruavSettings.andruavWe7daBase.isUdpProxyEnabled()) {
-                                            // proxy not created on server yet — request creation.
-                                            // server response triggers setUdpConfig -> sendUdpProxyStatus broadcast.
-                                            AndruavFacade.StartUdpProxyTelemetry();
-                                        } else {
-                                            AndruavEngine.getUDPProxy().setPause(false);
-                                            AndruavFacade.sendUdpProxyStatus(andruavUnit);
-                                        }
-                                        if (andruavUnit.canTelemetry()) {
-                                            if (!AndruavSettings.mTelemetryRequests.contains(andruavUnit)) {
-                                                AndruavSettings.mTelemetryRequests.add(andruavUnit);
-                                                AndruavEngine.getEventBus().post(new Event_TelemetryGCSRequest(andruavUnit, Event_TelemetryGCSRequest.REQUEST_START));
-                                            } else {
-                                                AndruavEngine.getEventBus().post(new Event_TelemetryGCSRequest(andruavUnit, Event_TelemetryGCSRequest.REQUEST_RESUME));
-                                            }
-                                            final int LVL = andruavResala_remoteExecute.getIntValue("LVL", Constants.SMART_TELEMETRY_LEVEL_NEGLECT);
-                                            if (LVL != Constants.SMART_TELEMETRY_LEVEL_NEGLECT) {
-                                                Preference.setSmartMavlinkTelemetry(null, LVL);
-                                            }
-                                        }
-                                    }
-                                    break;
-                                    case Event_TelemetryGCSRequest.REQUEST_PAUSE: {
-                                        if (AndruavSettings.andruavWe7daBase.isUdpProxyEnabled()) {
-                                            AndruavEngine.getUDPProxy().setPause(true);
-                                        }
-                                        AndruavFacade.sendUdpProxyStatus(andruavUnit);
-                                    }
-                                    break;
-                                    default:
-                                    {
-                                        if (andruavUnit.canTelemetry()) {
-                                            // add or resume both make sure they are added in our request list
-                                            if (!AndruavSettings.mTelemetryRequests.contains(andruavUnit)) {
-                                                AndruavSettings.mTelemetryRequests.add(andruavUnit);
-                                                AndruavEngine.getEventBus().post(new Event_TelemetryGCSRequest(andruavUnit, Event_TelemetryGCSRequest.REQUEST_START));
-                                            } else {
-                                                AndruavEngine.getEventBus().post(new Event_TelemetryGCSRequest(andruavUnit, request));
-                                            }
-
-                                            // Here Dont SEND ... That is why I replicated [AndruavMo7arek.getEventBus().post(new _7adath_TelemetryGCSRequest(andruavUnit,add ));]  instead of making a bool value
-                                            // AndruavMo7arek.getEventBus().post(new _7adath_TelemetryGCSRequest(andruavUnit,add ));
-                                            //
-
-                                            // Update Smart Telemetry Level if Requested
-                                            // Adjust Rate also if required
-                                            final int LVL = andruavResala_remoteExecute.getIntValue("LVL", Constants.SMART_TELEMETRY_LEVEL_NEGLECT);
-                                            if (LVL != Constants.SMART_TELEMETRY_LEVEL_NEGLECT) {
-                                                Preference.setSmartMavlinkTelemetry(null, LVL);
-                                            }
-
-                                            // Create UDP proxy on server if not already created.
-                                            // server response triggers setUdpConfig -> sendUdpProxyStatus broadcast.
-                                            if (!AndruavSettings.andruavWe7daBase.isUdpProxyEnabled()) {
-                                                AndruavFacade.StartUdpProxyTelemetry();
-                                            } else {
-                                                AndruavFacade.sendUdpProxyStatus(andruavUnit);
-                                            }
-                                        }
-                                    }
-                                        break;
+                                // de_mavlink owns the UDP proxy and answers TELEMETRYCTRL;
+                                // Java only mirrors the requested level for the phone UI.
+                                final int LVL = telemetryLevelToStore(
+                                        andruavResala_remoteExecute.getIntValue("Act"),
+                                        andruavResala_remoteExecute.getIntValue("LVL", Constants.SMART_TELEMETRY_LEVEL_NEGLECT));
+                                if (LVL != Constants.SMART_TELEMETRY_LEVEL_NEGLECT) {
+                                    Preference.setSmartMavlinkTelemetry(null, LVL);
                                 }
-
                             } else {
                                 unitDiscoveryHandler.handleUnknownUnit(andruav_2MR.partyID);
                             }
