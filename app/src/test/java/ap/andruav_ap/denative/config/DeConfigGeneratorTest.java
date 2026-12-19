@@ -8,7 +8,9 @@ import org.junit.rules.TemporaryFolder;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.attribute.FileTime;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -138,6 +140,24 @@ public class DeConfigGeneratorTest {
         assertEquals("rover1", c.getString("ntrip_user"));
         assertEquals(true, c.getBoolean("ntrip_enable"));
         assertEquals(false, c.getBoolean("ntrip_send_gga"));
+    }
+
+    @Test
+    public void moduleConfigWriteKeepsPerceiveAndTrackerLocalFiles() throws Exception {
+        for (final String module : new String[]{DeConfigGenerator.PERCEIVE, DeConfigGenerator.TRACKER}) {
+            final File dir = mFolder.newFolder(module);
+            final File local = new File(dir, module + ".local");
+            final byte[] saved = "{\"saved\":true}".getBytes(StandardCharsets.UTF_8);
+            Files.write(local.toPath(), saved);
+            final FileTime localTime = FileTime.fromMillis(123456789L);
+            Files.setLastModifiedTime(local.toPath(), localTime);
+
+            assertTrue(DeConfigGenerator.writeModuleConfig(dir, module, "{\"regenerated\":true}\n", false));
+
+            assertArrayEquals(saved, Files.readAllBytes(local.toPath()));
+            assertEquals(localTime, Files.getLastModifiedTime(local.toPath()));
+            assertTrue(new File(dir, module + ".config.module.json").isFile());
+        }
     }
 
     private static final String TRACKER_TEMPLATE =

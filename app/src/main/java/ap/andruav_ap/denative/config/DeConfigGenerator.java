@@ -492,6 +492,16 @@ public final class DeConfigGenerator {
         }
     }
 
+    static boolean writeModuleConfig(final File dir, final String module, final String content)
+            throws IOException {
+        return writeModuleConfig(dir, module, content, true);
+    }
+
+    static boolean writeModuleConfig(final File dir, final String module, final String content,
+                                     final boolean ownerOnly) throws IOException {
+        return writePrivate(new File(dir, module + ".config.module.json"), content, ownerOnly);
+    }
+
     /**
      * Regenerates the modules' files. Only files whose content changed are
      * rewritten. A module with a de_override config keeps that config.
@@ -506,7 +516,7 @@ public final class DeConfigGenerator {
             // de_comm's .local belongs to de_comm (party_id, module_key);
             // only reset the module json to the stock template, which also
             // drops connection info an older build wrote there.
-            boolean comm = writePrivate(new File(moduleDir(context, COMM), COMM + ".config.module.json"),
+            boolean comm = writeModuleConfig(moduleDir(context, COMM), COMM,
                     effectiveConfigText(overrideConfigFile(overrideRoot, COMM),
                             asset(context, COMM)));
             final boolean commArgs = writePrivate(new File(moduleDir(context, COMM), ARGS_DIGEST),
@@ -533,7 +543,7 @@ public final class DeConfigGenerator {
             // override replaces - a changed override restarts the module.
             final boolean ntripOnly = mavOverride == null
                     && ntripOnlyChange(oldMavConfig, newMavConfig);
-            final boolean mavConfigWritten = writePrivate(mavConfigFile, newMavConfig);
+            final boolean mavConfigWritten = writeModuleConfig(moduleDir(context, MAVLINK), MAVLINK, newMavConfig);
             final boolean mavArgs = writePrivate(new File(moduleDir(context, MAVLINK), ARGS_DIGEST),
                     digest(DeConfigWriter.mavlinkArgs(s), s.fcType + "", s.fcBaud + "", s.fcBtMac,
                             failsafeOn + "", failsafeMode));
@@ -543,23 +553,23 @@ public final class DeConfigGenerator {
             // move it off the default filesDir path).
             final String busSocketPath =
                     ap.andruav_ap.denative.framebus.FrameBusConfig.load(context).socketPath;
-            final boolean perceive = writePrivate(
-                    new File(moduleDir(context, PERCEIVE), PERCEIVE + ".config.module.json"),
+            final boolean perceive = writeModuleConfig(
+                    moduleDir(context, PERCEIVE), PERCEIVE,
                     effectiveConfigText(overrideConfigFile(overrideRoot, PERCEIVE),
                             perceiveConfigText(asset(context, PERCEIVE), busSocketPath,
                                     Preference.getPerceiveDefaultMode(null),
                                     Preference.getPerceiveDefaultClasses(null),
                                     Preference.getPerceiveThermalPauseFrom(null))));
             // de_precland (AN-0207): same frame-bus socket seeding.
-            final boolean precland = writePrivate(
-                    new File(moduleDir(context, PRECLAND), PRECLAND + ".config.module.json"),
+            final boolean precland = writeModuleConfig(
+                    moduleDir(context, PRECLAND), PRECLAND,
                     effectiveConfigText(overrideConfigFile(overrideRoot, PRECLAND),
                             preclandConfigText(asset(context, PRECLAND), busSocketPath)));
             // de_tracker (AN-0204): same frame-bus socket seeding, plus the
             // algorithm the Demo tab selects (AN-0263).
             final int trackerAlgorithm = Preference.getTrackerAlgorithm(null);
-            final boolean tracker = writePrivate(
-                    new File(moduleDir(context, TRACKER), TRACKER + ".config.module.json"),
+            final boolean tracker = writeModuleConfig(
+                    moduleDir(context, TRACKER), TRACKER,
                     effectiveConfigText(overrideConfigFile(overrideRoot, TRACKER),
                             trackerConfigText(asset(context, TRACKER), busSocketPath,
                                     trackerAlgorithm)));
@@ -670,6 +680,10 @@ public final class DeConfigGenerator {
 
     /** Writes owner-only (0600); returns false when the content is already there. */
     private static boolean writePrivate(File file, String content) throws IOException {
+        return writePrivate(file, content, true);
+    }
+
+    private static boolean writePrivate(File file, String content, final boolean ownerOnly) throws IOException {
         byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
         if (file.isFile() && file.length() == bytes.length && sameBytes(file, bytes)) {
             return false;
@@ -679,10 +693,12 @@ public final class DeConfigGenerator {
             out.write(bytes);
             out.getFD().sync();
         }
-        try {
-            Os.chmod(tmp.getAbsolutePath(), 0600);
-        } catch (Exception e) {
-            throw new IOException("chmod failed for " + tmp, e);
+        if (ownerOnly) {
+            try {
+                Os.chmod(tmp.getAbsolutePath(), 0600);
+            } catch (Exception e) {
+                throw new IOException("chmod failed for " + tmp, e);
+            }
         }
         if (!tmp.renameTo(file)) {
             throw new IOException("rename failed for " + file);

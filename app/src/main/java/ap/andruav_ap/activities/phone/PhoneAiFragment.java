@@ -122,7 +122,7 @@ public class PhoneAiFragment extends Fragment {
         card.addView(switchRow("ENABLE", "the module may run at all", "enable", module));
         card.addView(switchRow("AUTO-START", "starts with the native stack", "autostart", module));
         if (module == DeUnitSupervisor.Module.DE_PERCEIVE) {
-            // AN-0264: what de_perceive detects at start without a web list
+            // AN-0264: the first-start/reset default, not the live detection state
             card.addView(perceiveDefaultRow());
             card.addView(heatPauseRow());
         }
@@ -244,7 +244,7 @@ public class PhoneAiFragment extends Fragment {
     private static final String[] PERCEIVE_DEFAULT_NAMES = {"Off", "All", "List"};
 
     private View perceiveDefaultRow() {
-        final View row = comboRow("DEFAULT", perceiveDefaultHint(), "perceive_default",
+        final View row = comboRow("FIRST START", perceiveDefaultHint(), "perceive_default",
                 PERCEIVE_DEFAULT_NAMES,
                 ap.andruavmiddlelibrary.preference.Preference.getPerceiveDefaultMode(null),
                 position -> {
@@ -256,8 +256,8 @@ public class PhoneAiFragment extends Fragment {
                             .getPerceiveDefaultMode(null)) {
                         return;
                     }
-                    // DeConfigSync regenerates the de_perceive config and
-                    // restarts de_perceive on the new default.
+                    // DeConfigSync regenerates the de_perceive config for the
+                    // next first start; the saved local state keeps the live one.
                     ap.andruavmiddlelibrary.preference.Preference.setPerceiveDefaultMode(null, position);
                     renderStates();
                 });
@@ -277,15 +277,15 @@ public class PhoneAiFragment extends Fragment {
     private static String perceiveDefaultHint() {
         switch (ap.andruavmiddlelibrary.preference.Preference.getPerceiveDefaultMode(null)) {
             case ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_OFF:
-                return "at start: no detection until the web selects classes";
+                return "first start or reset: no detection until the web selects classes";
             case ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_LIST: {
                 final java.util.List<String> list = DeConfigGenerator.splitClasses(
                         ap.andruavmiddlelibrary.preference.Preference.getPerceiveDefaultClasses(null));
-                return list.isEmpty() ? "at start: every class (the list is empty)"
-                        : "at start: " + android.text.TextUtils.join(", ", list) + " · tap to edit";
+                return list.isEmpty() ? "first start or reset: every class (the list is empty)"
+                        : "first start or reset: " + android.text.TextUtils.join(", ", list) + " · tap to edit";
             }
             default:
-                return "at start: every class until the web selects classes";
+                return "first start or reset: every class until the web selects classes";
         }
     }
 
@@ -305,7 +305,7 @@ public class PhoneAiFragment extends Fragment {
             checked[i] = saved.contains(items[i]);
         }
         new android.app.AlertDialog.Builder(requireContext())
-                .setTitle("Default classes")
+                .setTitle("First-start classes")
                 .setMultiChoiceItems(items, checked, (d, which, isChecked) -> checked[which] = isChecked)
                 .setPositiveButton("OK", (d, w) -> {
                     final StringBuilder csv = new StringBuilder();
