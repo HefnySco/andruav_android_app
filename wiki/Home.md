@@ -22,6 +22,9 @@ chronological, commit-referenced summary, see [`../CHANGELOG.md`](../CHANGELOG.m
   SITL testing.
 - [Perceive On Phone](Perceive-On-Phone.md) — `de_perceive` (ONNX) as a native app module:
   measured frame-bus FPS and capture→6546 latency on the reference phone (AN-0201).
+- [Phone AI Demo Tab](Phone-AI-Demo-Tab.md) — the Demo tab rows (FIRST START, HEAT PAUSE, tracker
+  ALGORITHM), how they reach the module config, the saved-state rule (phone vs webclient), the
+  CHIP `ai_priority` save and the heat pause on the reference phone (15.1.21).
 - [Precision Landing On Phone](Precision-Landing-On-Phone.md) — `de_precland` → `de_mavlink`
   → `LANDING_TARGET` into SITL, gate-open vs gate-disabled proof, and measured
   capture→LANDING_TARGET latency on the reference phone (AN-0209).

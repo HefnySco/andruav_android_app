@@ -177,6 +177,26 @@ Verified on a production phone (adb over USB, no root):
   The in-band `commline`/`6509` command is a *commanded* offline and does
   NOT trip the failsafe — only a real socket error does.
 
+## Phone AI (Demo tab) — rules
+
+Full page: [`wiki/Phone-AI-Demo-Tab.md`](wiki/Phone-AI-Demo-Tab.md).
+
+- `de_perceive` saves the web state (`perceive_detecting`,
+  `perceive_classes`) in `files/de_perceive/de_perceive.local`, and a saved
+  state wins over the FIRST START default at start. Any phone-side change of
+  the default must call `DeConfigGenerator.clearPerceiveSavedState(context)`
+  first, or the phone choice is ignored.
+- An empty class list means "every class" in `de_perceive`. Never use an
+  empty list to mean "nothing"; stop detection with `detecting:false`.
+- HEAT PAUSE values are `pause_from` 4 / 5 / 7 (7 = never). The reference
+  Huawei is at "critical" (4) at about 40 °C, so the default Critical pauses
+  the AI in long tests.
+- The web CHIP (`ai_priority`) is saved by `de_tracker` in
+  `de_tracker.local`; the CHIP needs a running `de_perceive` with the EYE on.
+- The phone is not debuggable: `run-as` fails. Read the state from
+  `adb logcat -d -v time` (`saved perceive state`, `perceive.configure`,
+  `Write internal config file: de_tracker.local`, `thermal:`).
+
 ## Relationship to DroneEngage (sibling repo)
 
 This APK is the **Android counterpart of the Linux DroneEngage modules**
