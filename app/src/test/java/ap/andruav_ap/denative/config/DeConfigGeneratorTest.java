@@ -303,4 +303,35 @@ public class DeConfigGeneratorTest {
                 auto, "", 7));
         assertEquals(7, config.getJSONObject("tracking").getInt("tracker_algorithm_index"));
     }
+
+    @Test
+    public void withoutPerceiveSavedStateDropsOnlyThePerceiveKeys() throws Exception {
+        final String cleared = DeConfigGenerator.withoutPerceiveSavedState(
+                "{\"perceive_classes\":\"\",\"perceive_detecting\":1,\"other\":5}");
+        final JSONObject local = new JSONObject(cleared);
+        assertFalse(local.has("perceive_classes"));
+        assertFalse(local.has("perceive_detecting"));
+        assertEquals(5, local.getInt("other"));
+    }
+
+    @Test
+    public void withoutPerceiveSavedStateIgnoresAFileWithNoSavedState() {
+        assertNull(DeConfigGenerator.withoutPerceiveSavedState("{\"other\":5}"));
+        assertNull(DeConfigGenerator.withoutPerceiveSavedState(""));
+        assertNull(DeConfigGenerator.withoutPerceiveSavedState("not json"));
+    }
+
+    @Test
+    public void clearPerceiveSavedStateRewritesTheLocalFile() throws Exception {
+        final File dir = mFolder.newFolder("de_perceive");
+        final File local = new File(dir, "de_perceive.local");
+        Files.write(local.toPath(),
+                "{\"perceive_classes\":\"cat\",\"perceive_detecting\":1}".getBytes(StandardCharsets.UTF_8));
+        assertTrue(DeConfigGenerator.clearPerceiveSavedState(dir));
+        final JSONObject after = new JSONObject(
+                new String(Files.readAllBytes(local.toPath()), StandardCharsets.UTF_8));
+        assertFalse(after.has("perceive_detecting"));
+        assertFalse(DeConfigGenerator.clearPerceiveSavedState(dir));
+        assertFalse(DeConfigGenerator.clearPerceiveSavedState(mFolder.newFolder("empty")));
+    }
 }

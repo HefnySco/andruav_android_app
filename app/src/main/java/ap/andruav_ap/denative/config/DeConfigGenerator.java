@@ -127,6 +127,49 @@ public final class DeConfigGenerator {
         return seedThermalPauseFrom(seeded, thermalPauseFrom);
     }
 
+    /** de_perceive saves the web EYE state and class list in these
+     *  de_perceive.local keys (GL-0498); a saved state wins over the
+     *  config default at start. */
+    static final String PERCEIVE_LOCAL_FILE = PERCEIVE + ".local";
+    static final String PERCEIVE_LOCAL_DETECTING = "perceive_detecting";
+    static final String PERCEIVE_LOCAL_CLASSES = "perceive_classes";
+
+    /** The de_perceive.local text without the saved perceive state; null
+     *  when there is nothing to remove or the text does not parse. */
+    static String withoutPerceiveSavedState(final String localText) {
+        if (localText == null || localText.trim().isEmpty()) return null;
+        try {
+            final JSONObject local = new JSONObject(localText);
+            if (!local.has(PERCEIVE_LOCAL_DETECTING) && !local.has(PERCEIVE_LOCAL_CLASSES)) {
+                return null;
+            }
+            local.remove(PERCEIVE_LOCAL_DETECTING);
+            local.remove(PERCEIVE_LOCAL_CLASSES);
+            return local.toString();
+        } catch (org.json.JSONException e) {
+            return null;
+        }
+    }
+
+    /** A phone edit of the FIRST START default is a fresh operator choice:
+     *  drop the saved web state so the next de_perceive start applies the
+     *  phone default. Returns true when the file changed. */
+    static boolean clearPerceiveSavedState(final File perceiveDir) {
+        final File local = new File(perceiveDir, PERCEIVE_LOCAL_FILE);
+        try {
+            final String cleared = withoutPerceiveSavedState(readPrivate(local));
+            if (cleared == null) return false;
+            return writePrivate(local, cleared, false);
+        } catch (IOException e) {
+            Log.w(TAG, "clearPerceiveSavedState failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public static boolean clearPerceiveSavedState(final Context context) {
+        return clearPerceiveSavedState(moduleDir(context, PERCEIVE));
+    }
+
     private static String seedThermalPauseFrom(final String json, final int thermalPauseFrom) {
         final int pauseFrom = Math.max(Preference.PERCEIVE_THERMAL_PAUSE_CRITICAL,
                 Math.min(Preference.PERCEIVE_THERMAL_PAUSE_NEVER, thermalPauseFrom));

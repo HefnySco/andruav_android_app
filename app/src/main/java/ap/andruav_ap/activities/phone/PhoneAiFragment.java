@@ -256,8 +256,10 @@ public class PhoneAiFragment extends Fragment {
                             .getPerceiveDefaultMode(null)) {
                         return;
                     }
-                    // DeConfigSync regenerates the de_perceive config for the
-                    // next first start; the saved local state keeps the live one.
+                    // a phone choice is a fresh default: drop the saved web
+                    // state, then DeConfigSync regenerates the de_perceive
+                    // config and the next start applies this choice.
+                    DeConfigGenerator.clearPerceiveSavedState(requireContext());
                     ap.andruavmiddlelibrary.preference.Preference.setPerceiveDefaultMode(null, position);
                     renderStates();
                 });
@@ -290,7 +292,8 @@ public class PhoneAiFragment extends Fragment {
     }
 
     /** AN-0264: multi-choice list of the de_perceive class names. OK saves
-     *  the list and the LIST mode; Cancel keeps the saved state. */
+     *  the list and the LIST mode and drops the saved web state, so the
+     *  next start applies the list; Cancel keeps everything. */
     private void showPerceiveClassDialog() {
         final java.util.List<String> names = DeConfigGenerator.perceiveClassNames(requireContext());
         if (names.isEmpty()) {
@@ -314,6 +317,7 @@ public class PhoneAiFragment extends Fragment {
                         if (csv.length() > 0) csv.append(',');
                         csv.append(items[i]);
                     }
+                    DeConfigGenerator.clearPerceiveSavedState(requireContext());
                     ap.andruavmiddlelibrary.preference.Preference.setPerceiveDefaultClasses(null, csv.toString());
                     ap.andruavmiddlelibrary.preference.Preference.setPerceiveDefaultMode(null,
                             ap.andruavmiddlelibrary.preference.Preference.PERCEIVE_DEFAULT_LIST);
