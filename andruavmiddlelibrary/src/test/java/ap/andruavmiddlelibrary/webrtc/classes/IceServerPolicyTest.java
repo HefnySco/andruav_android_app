@@ -4,8 +4,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-import com.andruav.protocol.communication.tls.TlsTrustPolicy;
-
 import org.junit.Test;
 import org.webrtc.PeerConnection;
 
@@ -25,12 +23,12 @@ public class IceServerPolicyTest {
 
     /** The two calls PnRTC_3ameel makes. */
     private static List<PeerConnection.IceServer> select(final String host) {
-        return IceServerPolicy.builtInServers(host, TlsTrustPolicy.isPrivateEndpoint(host));
+        return IceServerPolicy.builtInServers(host, IceServerPolicy.isLocalDeployment(host));
     }
 
     @Test
     public void airgapHostUsesOnlyItsOwnCoturn() {
-        for (String host : new String[]{"airgap", "airgap.local", "Airgap.Local", "192.168.1.42", "10.42.0.219"}) {
+        for (String host : new String[]{"airgap", "airgap.local", "Airgap.Local", "192.168.1.42", "10.42.0.219", "192.169.9.1"}) {
             assertEquals(Arrays.asList(
                     "stun:" + host + ":3478",
                     "turn:" + host + ":3478",
@@ -58,6 +56,8 @@ public class IceServerPolicyTest {
         final List<String> production = urls(PnSignalingParams.defaultIceServers());
         assertTrue(production.contains("turn:cloud.ardupilot.org:3478"));
         assertEquals(production, urls(select("8.8.8.8")));
+        // only the airgap access point range, not all of 192.169
+        assertEquals(production, urls(select("192.169.10.1")));
         // the flag is passed in, so the cloud name needs no DNS lookup here
         assertEquals(production, urls(IceServerPolicy.builtInServers("Cloud.Ardupilot.org", false)));
     }

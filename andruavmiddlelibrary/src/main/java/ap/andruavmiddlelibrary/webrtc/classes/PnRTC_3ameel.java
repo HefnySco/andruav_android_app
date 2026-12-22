@@ -1,7 +1,6 @@
 package ap.andruavmiddlelibrary.webrtc.classes;
 
 import com.andruav.andruavUnit.AndruavUnitBase;
-import com.andruav.protocol.communication.tls.TlsTrustPolicy;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -61,9 +60,9 @@ public class PnRTC_3ameel {
         // GL-0463: the built-in list follows the configured server - the local coturn for a
         // private (airgap/LAN) auth server, the production servers for a cloud account.
         final String authHost = Preference.getAuthServerURL(null);
-        final boolean privateEndpoint = TlsTrustPolicy.isPrivateEndpoint(authHost);
-        params.iceServers = IceServerPolicy.builtInServers(authHost, privateEndpoint);
-        android.util.Log.i("PnRTC", "Built-in ICE servers: " + (privateEndpoint ? "local coturn" : "production"));
+        final boolean localDeployment = IceServerPolicy.isLocalDeployment(authHost);
+        params.iceServers = IceServerPolicy.builtInServers(authHost, localDeployment);
+        android.util.Log.i("PnRTC", "Built-in ICE servers: " + (localDeployment ? "local coturn" : "production"));
 
         // ICE servers: built-in defaults unless the "STUN Server" preference holds either
         //  - a JSON list (same entries as "iceServers" in de_camera.config.module.json), which replaces the defaults, or

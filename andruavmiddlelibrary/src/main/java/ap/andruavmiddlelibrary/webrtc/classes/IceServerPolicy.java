@@ -1,5 +1,7 @@
 package ap.andruavmiddlelibrary.webrtc.classes;
 
+import com.andruav.protocol.communication.tls.TlsTrustPolicy;
+
 import org.webrtc.PeerConnection;
 
 import java.util.ArrayList;
@@ -23,16 +25,26 @@ final class IceServerPolicy {
     private static final String LOCAL_TURN_USER = "airgap";
     private static final String LOCAL_TURN_PASSWORD = "1234";
 
+    // AP_IP in the same installer is 192.169.9.1/24. That is not an RFC 1918 range (192.168 is),
+    // so TlsTrustPolicy.isPrivateEndpoint calls it public. It is the airgap access point.
+    private static final String AIRGAP_AP_PREFIX = "192.169.9.";
+
     private IceServerPolicy() {
+    }
+
+    /** True when the auth server is on a local deployment that has its own coturn. */
+    static boolean isLocalDeployment(final String authHost) {
+        if (authHost == null) return false;
+        return authHost.trim().startsWith(AIRGAP_AP_PREFIX) || TlsTrustPolicy.isPrivateEndpoint(authHost);
     }
 
     /**
      * @param authHost        configured auth server host
-     * @param privateEndpoint true when that host is on a private network
+     * @param localDeployment see {@link #isLocalDeployment}
      */
-    static List<PeerConnection.IceServer> builtInServers(final String authHost, final boolean privateEndpoint) {
+    static List<PeerConnection.IceServer> builtInServers(final String authHost, final boolean localDeployment) {
         final String host = (authHost == null) ? "" : authHost.trim();
-        if (!privateEndpoint || host.isEmpty()) return PnSignalingParams.defaultIceServers();
+        if (!localDeployment || host.isEmpty()) return PnSignalingParams.defaultIceServers();
         return localServers(host);
     }
 
