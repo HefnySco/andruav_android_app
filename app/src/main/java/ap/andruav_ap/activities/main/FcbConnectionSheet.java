@@ -115,7 +115,9 @@ public class FcbConnectionSheet extends BottomSheetDialogFragment implements Ada
         // trying), Connect right after Disconnect. Live telemetry lags both
         // ways by seconds (link up, staleness timeout), so it cannot drive it.
         isConnected = NativeUnitController.isNativeMode()
-                ? Preference.isFCBLinkEnabled(null)
+                ? fcbLinkShownOn(Preference.isFCBLinkEnabled(null),
+                        NativeUnitController.isNativeStackActive(),
+                        ap.andruav_ap.communication.NativeUnitMirror.isOwnFcLinked())
                 : TelemetryModeer.getConnectionInfo() != TelemetryModeer.CURRENTCONNECTION_NON;
         selectedType = Preference.getFCBTargetComm(null);
 
@@ -452,8 +454,10 @@ public class FcbConnectionSheet extends BottomSheetDialogFragment implements Ada
         });
 
         btnDisconnect.setOnClickListener(v -> {
-            // native mode: DeConfigSync sees the change and restarts
-            // de_mavlink with no FC link
+            // AN-0301: a stack only the FCB kept up stops first (that also
+            // disarms DeConfigSync); with the server line on, DeConfigSync
+            // sees the change and restarts de_mavlink with no FC link
+            NativeUnitController.disconnectFcbStack(requireContext());
             Preference.setFCBLinkEnabled(null, false);
             TelemetryModeer.closeAllConnections();
             dismiss();
@@ -495,7 +499,21 @@ public class FcbConnectionSheet extends BottomSheetDialogFragment implements Ada
         if (switched) {
             TelemetryModeer.connectToPreferredConnection(null, false);
         }
+        // AN-0301: with no server CONNECT the stack is down - start it for
+        // the flight controller (server line off). Also when the link was
+        // already on but the stack is down, e.g. after an app restart.
+        NativeUnitController.connectFcbStack(ap.andruav_ap.App.getAppContext());
         return switched;
+    }
+
+    /**
+     * AN-0301: the sheet shows DISCONNECT while the FC link is on - the
+     * switch is on and the stack runs - or while an FC is really linked,
+     * so the button never disagrees with a LINKED tile.
+     */
+    static boolean fcbLinkShownOn(final boolean linkEnabled, final boolean stackActive,
+                                  final boolean fcLinked) {
+        return fcLinked || (linkEnabled && stackActive);
     }
 
     static boolean connectFcbLink(final FcbLinkSwitch link) {

@@ -61,6 +61,10 @@ public final class NativeUnitController {
     // are tracked in memory only).
     private static final String PREFS_STACK = "de_native_stack";
     private static final String KEY_STACK_WANTED = "wanted";
+    /** AN-0301: the server line the stack runs with - false while only the
+     *  FCB CONNECT keeps the stack up. Absent reads true: before AN-0301 a
+     *  wanted stack always meant a wanted server link. */
+    private static final String KEY_SERVER_LINE = "server_line";
 
     /** AN-0226: per-AI-module switches live in the RCMOBILE_FPV store -
      *  the same file a GCS Config_Preference write lands on, so the web
@@ -134,7 +138,72 @@ public final class NativeUnitController {
      */
     private static volatile boolean sCommVerifySsl;
 
+    /**
+     * AN-0301: true while the stack should hold a server link (Mission
+     * Server CONNECT). False while only the FCB CONNECT keeps the stack up:
+     * de_comm then runs with --server_line false - the module bus only.
+     */
+    private static volatile boolean sServerLine;
+
+    /** AN-0301: the --server_line value the running de_comm was started
+     *  with; null before the first start in this process. */
+    private static volatile Boolean sCommStartedLine;
+
+    /** AN-0301: true from a stack bring-up until the full stop. */
+    private static volatile boolean sStackUp;
+
+    /** AN-0301: true when this main process started de_comm and de_mavlink
+     *  since the last full stop - a later bring-up must not START them
+     *  again (a repeated START restarts the module). */
+    private static volatile boolean sModulesStartedHere;
+
     private NativeUnitController() {
+    }
+
+    /**
+     * AN-0301: the stack rule, kept pure for JUnit. The stack runs while
+     * the server CONNECT (with an account) or the FCB CONNECT is on; the
+     * server line is on only for a wanted server with an account.
+     */
+    static final class StackPlan {
+        final boolean stackUp;
+        final boolean serverLine;
+
+        StackPlan(final boolean stackUp, final boolean serverLine) {
+            this.stackUp = stackUp;
+            this.serverLine = serverLine;
+        }
+    }
+
+    static StackPlan planStack(final boolean serverWanted, final boolean hasAccount,
+                               final boolean fcbWanted) {
+        final boolean serverLine = serverWanted && hasAccount;
+        return new StackPlan(serverLine || fcbWanted, serverLine);
+    }
+
+    /**
+     * AN-0301: a bring-up sends START only to a module that does not run,
+     * or that an earlier main process started (adopt keeps the old START).
+     * A START to a module this process already runs restarts it - the
+     * line change and config bounces handle the real restarts.
+     */
+    static boolean moduleNeedsStart(final boolean running, final boolean startedHere) {
+        return !(running && startedHere);
+    }
+
+    /** AN-0301: a running de_comm restarts when its server line must change. */
+    static boolean commNeedsRestart(final boolean commRunning, final Boolean startedLine,
+                                    final boolean wantLine) {
+        return commRunning && (startedLine != null) && (startedLine != wantLine);
+    }
+
+    /** AN-0301: de_comm's argv - the connection settings plus the server line. */
+    static String[] withServerLine(final String[] commArgs, final boolean serverLine) {
+        final String[] base = (commArgs == null) ? new String[0] : commArgs;
+        final String[] args = java.util.Arrays.copyOf(base, base.length + 2);
+        args[base.length] = "--server_line";
+        args[base.length + 1] = Boolean.toString(serverLine);
+        return args;
     }
 
     /**
@@ -175,15 +244,117 @@ public final class NativeUnitController {
             // User disconnected; only an explicit connect re-arms it.
             return;
         }
-        if (PreferenceValidator.isInvalidLoginCode()) {
+        final Context app = context.getApplicationContext();
+        final StackPlan plan = planStack(true, !PreferenceValidator.isInvalidLoginCode(),
+                Preference.isFCBLinkEnabled(null));
+        if (!plan.stackUp) {
             // DE-0138: no account - de_comm cannot authenticate, so no
             // entry point (CONNECT, auto-start, resumeLink) may bring
             // the stack up. The UI sends the user to the login screen.
             Log.i(TAG, "native stack start refused - no access code");
             return;
         }
+        // AN-0301: no account but the FCB is on - the stack runs for the
+        // flight controller with the server line off.
+        bringUpStack(app, plan.serverLine);
+    }
+
+    /**
+     * AN-0301: brings the stack back after a main-process restart (boot,
+     * killed process, link resume) with the server line it had: a stack
+     * kept up by the FCB CONNECT alone must not go online by itself.
+     */
+    public static void resumeNativeStack(final Context context) {
         final Context app = context.getApplicationContext();
+        if (persistedServerLine(app)) {
+            startNativeStack(app);
+        } else if (Preference.isFCBLinkEnabled(null)) {
+            bringUpStack(app, false);
+        }
+    }
+
+    /**
+     * AN-0301: the FCB sheet CONNECT. With the stack down (no server
+     * CONNECT) it starts de_comm as the local bus - server line off - and
+     * de_mavlink with the saved FC link. With the stack up, DeConfigSync
+     * already restarts de_mavlink on the link switch.
+     */
+    public static void connectFcbStack(final Context context) {
+        if (isNativeStackActive()) {
+            return;
+        }
+        bringUpStack(context.getApplicationContext(), false);
+    }
+
+    /**
+     * AN-0301: the FCB sheet DISCONNECT. A stack that only the FCB kept
+     * up stops; with the server line on the stack stays and de_mavlink
+     * restarts with no FC link (DeConfigSync). Call it before the link
+     * switch flips, so the stop disarms DeConfigSync first.
+     *
+     * @return true when the stack is stopping.
+     */
+    public static boolean disconnectFcbStack(final Context context) {
+        if (!isNativeStackActive() || sServerLine) {
+            return false;
+        }
+        stopNativeStack(context);
+        return true;
+    }
+
+    /**
+     * AN-0301: the Mission Server DISCONNECT. With the FCB link on the
+     * stack stays up and only de_comm restarts with the server line off,
+     * so de_mavlink keeps its process; otherwise the whole stack stops.
+     *
+     * @return true when the stack is stopping, false when it keeps running.
+     */
+    public static boolean disconnectServer(final Context context) {
+        final Context app = context.getApplicationContext();
+        final StackPlan plan = planStack(false, true, Preference.isFCBLinkEnabled(null));
+        if (!plan.stackUp || !isNativeStackActive()) {
+            stopNativeStack(app);
+            return true;
+        }
+        sNativeWanted = false;
+        setServerLine(app, false);
+        ap.andruav_ap.communication.NativeUnitMirror.clearOwnUdpProxy();
+        final DeUnitSupervisor supervisor = DeUnitSupervisor.get();
+        supervisor.init(app);
+        // an unknown start line (de_comm adopted from an earlier main
+        // process) restarts too - it may hold the server link
+        if (!Boolean.FALSE.equals(sCommStartedLine)
+                || supervisor.getState(DeUnitSupervisor.Module.DE_COMM)
+                != DeUnitSupervisor.State.RUNNING) {
+            bounceModule(supervisor, DeUnitSupervisor.Module.DE_COMM);
+        }
+        Log.i(TAG, "server line off - the stack stays up for the FCB");
+        return false;
+    }
+
+    private static boolean persistedServerLine(final Context app) {
+        return app.getSharedPreferences(PREFS_STACK, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SERVER_LINE, true);
+    }
+
+    private static void setServerLine(final Context app, final boolean on) {
+        sServerLine = on;
+        app.getSharedPreferences(PREFS_STACK, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_SERVER_LINE, on).apply();
+    }
+
+    /**
+     * The shared bring-up: regenerate module configs (catches up edits
+     * made while the stack was off), arm the config sync listener, start
+     * the supervised modules and the app module service. AN-0301:
+     * {@code serverLine} false starts de_comm as the module bus only.
+     */
+    private static void bringUpStack(final Context app, final boolean serverLine) {
+        // the line a de_comm adopted from an earlier main process runs with
+        final boolean previousLine = persistedServerLine(app);
+        sStackUp = true;
         setStackWanted(app, true);
+        setServerLine(app, serverLine);
         final DeUnitSupervisor supervisor = DeUnitSupervisor.get();
         supervisor.init(app);
         // de_comm gets its connection settings and de_mavlink its FC link
@@ -193,7 +364,11 @@ public final class NativeUnitController {
             if (module == DeUnitSupervisor.Module.DE_COMM) {
                 final String[] args = DeConfigGenerator.commArgs();
                 sCommVerifySsl = DeConfigWriter.verifySsl(args);
-                return args;
+                // AN-0301: read at every (re)start, so a bounce applies
+                // the line the stack wants now.
+                final boolean line = sServerLine;
+                sCommStartedLine = line;
+                return withServerLine(args, line);
             }
             if (module == DeUnitSupervisor.Module.DE_MAVLINK) {
                 return DeConfigGenerator.mavlinkArgs();
@@ -215,16 +390,30 @@ public final class NativeUnitController {
                 == DeUnitSupervisor.State.RUNNING;
         final boolean mavWasUp = supervisor.getState(DeUnitSupervisor.Module.DE_MAVLINK)
                 == DeUnitSupervisor.State.RUNNING;
+        if (commWasUp && (sCommStartedLine == null)) {
+            // AN-0301: this process did not start de_comm - it runs with
+            // the line the stack had before this call
+            sCommStartedLine = previousLine;
+        }
 
         final boolean perceiveWasUp = supervisor.getState(DeUnitSupervisor.Module.DE_PERCEIVE)
                 == DeUnitSupervisor.State.RUNNING;
 
-        supervisor.start(DeUnitSupervisor.Module.DE_COMM);
-        supervisor.start(DeUnitSupervisor.Module.DE_MAVLINK);
+        final boolean startedHere = sModulesStartedHere;
+        if (moduleNeedsStart(commWasUp, startedHere)) {
+            supervisor.start(DeUnitSupervisor.Module.DE_COMM);
+        }
+        if (moduleNeedsStart(mavWasUp, startedHere)) {
+            supervisor.start(DeUnitSupervisor.Module.DE_MAVLINK);
+        }
+        sModulesStartedHere = true;
 
         // A config that changed while a module was already running only
         // takes effect on process restart - bounce that module.
-        if (commWasUp && changed.contains(DeConfigGenerator.COMM)) {
+        if (commWasUp && (changed.contains(DeConfigGenerator.COMM)
+                || commNeedsRestart(true, sCommStartedLine, serverLine))) {
+            // AN-0301: a server CONNECT on a stack the FCB kept up turns
+            // the line on - de_comm restarts, de_mavlink keeps running.
             bounceModule(supervisor, DeUnitSupervisor.Module.DE_COMM);
         }
         if (mavWasUp && changed.contains(DeConfigGenerator.MAVLINK)) {
@@ -271,7 +460,7 @@ public final class NativeUnitController {
         final int busCheckGen = sSwitchGeneration;
         for (final long delay : MODULE_BUS_VERIFY_MS) {
             handler().postDelayed(() -> {
-                if (busCheckGen != sSwitchGeneration || !sNativeWanted) {
+                if (busCheckGen != sSwitchGeneration || !sStackUp) {
                     return;
                 }
                 if (com.andruav.AndruavEngine.getAndruavWS() instanceof AndruavDeBusClient) {
@@ -289,10 +478,10 @@ public final class NativeUnitController {
         // The post also requires sCommVerifySsl - the flag the running
         // de_comm was started with: an IP-literal auth host runs verify off
         // even when req_ssl is on, so there the cert cannot be the cause.
-        if (Preference.isRequireSSL(null)) {
+        if (serverLine && Preference.isRequireSSL(null)) {
             final int generation = sSwitchGeneration;
             handler().postDelayed(() -> {
-                if (generation != sSwitchGeneration || !sNativeWanted) {
+                if (generation != sSwitchGeneration || !sNativeWanted || !sServerLine) {
                     return;
                 }
                 if (!sslVerifyWatchPosts(sCommVerifySsl, isCommLineOnline())) {
@@ -301,7 +490,7 @@ public final class NativeUnitController {
                 EventBus.getDefault().post(new Event_SSLVerifyFailed());
             }, SSL_VERIFY_WATCH_MS);
         }
-        Log.i(TAG, "native stack start requested");
+        Log.i(TAG, "native stack start requested (server line " + serverLine + ")");
     }
 
     /**
@@ -335,8 +524,11 @@ public final class NativeUnitController {
      */
     public static void stopNativeStack(final Context context) {
         sNativeWanted = false;
+        sStackUp = false;
+        sModulesStartedHere = false;
         final Context app = context.getApplicationContext();
         setStackWanted(app, false);
+        setServerLine(app, false);
         // AN-0064: the config sync fires ACTION_START straight at the module
         // services on a config change, bypassing the supervisor and the
         // wanted flag - disarm it while the user has the stack off.
@@ -583,7 +775,16 @@ public final class NativeUnitController {
      * starts it with --auth_verify_ssl false, so this is false then.
      */
     public static boolean isCommTlsVerified() {
-        return sCommVerifySsl && isNativeStackActive();
+        return sCommVerifySsl && isServerLineWanted();
+    }
+
+    /**
+     * AN-0301: true while the stack runs with the server line on - drives
+     * the Mission Server card (CONNECT/DISCONNECT, Connecting). A stack the
+     * FCB CONNECT alone keeps up reads false: the server is disconnected.
+     */
+    public static boolean isServerLineWanted() {
+        return sServerLine && isNativeStackActive();
     }
 
     /**
@@ -606,7 +807,8 @@ public final class NativeUnitController {
      * run but the server link is down or not yet reported.
      */
     public static int effectiveSocketState() {
-        if (!isNativeStackActive()) {
+        // AN-0301: a stack up for the FCB only has no server link.
+        if (!isServerLineWanted()) {
             return AndruavWSClientBase.SOCKETSTATE_DISCONNECTED;
         }
         return isCommLineOnline()

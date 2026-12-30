@@ -43,4 +43,14 @@ public class FcbConnectLinkTest {
         assertTrue(link.enabled);
         assertEquals(0, link.set_calls);
     }
+
+    /** AN-0301: the sheet button never disagrees with a LINKED tile. */
+    @Test
+    public void sheetShowsDisconnectWhileTheLinkIsOn() {
+        assertTrue("an FC is linked", FcbConnectionSheet.fcbLinkShownOn(false, true, true));
+        assertTrue("switch on, stack up", FcbConnectionSheet.fcbLinkShownOn(true, true, false));
+        assertFalse("switch on but the stack is down - CONNECT starts it",
+                FcbConnectionSheet.fcbLinkShownOn(true, false, false));
+        assertFalse("switch off, no FC", FcbConnectionSheet.fcbLinkShownOn(false, true, false));
+    }
 }

@@ -781,7 +781,9 @@ public class App  extends MultiDexApplication implements IEventBus, IPreference 
      */
     public static void resumeLink ()
     {
-        NativeUnitController.startNativeStack(getAppContext());
+        // AN-0301: resume with the server line the stack had - a stack
+        // kept up by the FCB CONNECT alone stays offline.
+        NativeUnitController.resumeNativeStack(getAppContext());
     }
 
 
@@ -945,9 +947,14 @@ public class App  extends MultiDexApplication implements IEventBus, IPreference 
         // before it, the unit only comes up by itself when 'Auto connect' is
         // on; otherwise the user presses Connect. A main process the system
         // killed while connected adopts its still-running modules again.
-        if (NativeUnitController.isMainProcess(this)
-                && (Preference.isAutoStart(null) || NativeUnitController.wasStackWanted(this))) {
-            NativeUnitController.startNativeStack(this);
+        if (NativeUnitController.isMainProcess(this)) {
+            if (Preference.isAutoStart(null)) {
+                NativeUnitController.startNativeStack(this);
+            } else if (NativeUnitController.wasStackWanted(this)) {
+                // AN-0301: adopt the stack with its own server line - one the
+                // FCB CONNECT alone kept up must not go online by itself.
+                NativeUnitController.resumeNativeStack(this);
+            }
         }
 
     }

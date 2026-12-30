@@ -1341,6 +1341,10 @@ public class MainScreen extends BaseAndruavShasha {
                 return;
             }
             updateServerCard();
+            // AN-0301: the FCB sheet DISCONNECT stops the stack with no
+            // event, and a lost FC sends none - re-read the FC link here
+            // too, so LINKED clears once the 6502 stream ends (4 s).
+            updateModuleTiles();
         }
     };
 
@@ -1405,8 +1409,9 @@ public class MainScreen extends BaseAndruavShasha {
         // AN-0103: in native mode the buttons follow whether the module stack
         // runs, not the comm line - modules RUNNING with the server unreachable
         // must still offer DISCONNECT (a CONNECT there would mislead).
+        // AN-0301: a stack up for the FCB only has the server disconnected.
         final boolean showDisconnect = nativeMode
-                ? NativeUnitController.isNativeStackActive()
+                ? NativeUnitController.isServerLineWanted()
                 : connected;
         // AN-0104: modules up but no comm line yet is "connecting" - SIGN-IN
         // there only confuses (de_comm is already trying), so the row shows an
@@ -1569,10 +1574,13 @@ public class MainScreen extends BaseAndruavShasha {
         if (NativeUnitController.isNativeMode()) {
             // AN-0103: act on the button pressed, never on a toggle - a stale
             // CONNECT must not tear down a running stack, nor DISCONNECT start one.
-            final boolean active = NativeUnitController.isNativeStackActive();
+            // AN-0301: the server card acts on the server line - the FCB
+            // CONNECT may keep the stack up while the server is disconnected.
+            final boolean active = NativeUnitController.isServerLineWanted();
             if (!wantConnect && active) {
-                NativeUnitController.stopNativeStack(this);
-                showStoppingDialog();
+                if (NativeUnitController.disconnectServer(this)) {
+                    showStoppingDialog();
+                }
             } else if (wantConnect && !active) {
                 // DE-0138: no Java login round exists here - check for an
                 // account first, as doLogin does on the Java path.
